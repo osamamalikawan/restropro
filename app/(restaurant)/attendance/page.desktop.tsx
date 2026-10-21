@@ -1,9 +1,6 @@
 'use client';
-import { AttendanceClient } from "./attendance-client";
-import { DesktopGuard } from "@/components/desktop-guard";
+import { RedirectTo } from "@/components/redirect-to";
 
 export default function AttendancePage() {
-  return (
-    <DesktopGuard module="employees">{(c) => <AttendanceClient canMark={c.isAdminOrManager} />}</DesktopGuard>
-  );
+  return <RedirectTo href="/employees?tab=attendance" />;
 }

@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 import { LoadMore, useDebounced } from "@/components/ui/load-more";
 import { CancelOrderDialog, cancelledLabel, stageOf } from "@/components/cancel-order-dialog";
+import { OrderDetailsDialog, type DetailSale } from "@/components/order-details-dialog";
 
 const PAGE = 50; // orders per page: 50 load instantly, the rest on scroll / "Load more"
 
@@ -48,6 +49,7 @@ export function SalesClient({ canCancel }: { canCancel: boolean }) {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Sale | null>(null); // the order the cancel popup is for
   const [cancelError, setCancelError] = useState("");
+  const [viewSale, setViewSale] = useState<Sale | null>(null); // the order shown in the details popup
   const latest = useRef(0); // ignores a slow answer that a newer search has already replaced
 
   async function loadPage(offset: number) {
@@ -177,7 +179,10 @@ export function SalesClient({ canCancel }: { canCancel: boolean }) {
                       </span>
                       {s.status === "cancelled" && s.cancel_note && <div className="mt-1 max-w-[220px] truncate text-[11px] text-ink-faint" title={s.cancel_note}>{s.cancel_note}</div>}
                     </td>
-                    <td className="p-3 text-right">
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <button onClick={() => setViewSale(s)} className="mr-3 text-xs font-semibold text-chili-500 hover:underline" title="View the order and print its invoice">
+                        View
+                      </button>
                       {canCancel && s.status !== "cancelled" && (
                         <button
                           onClick={() => askCancel(s)}
@@ -228,6 +233,7 @@ export function SalesClient({ canCancel }: { canCancel: boolean }) {
           <LoadingOverlay show={cancellingId !== null} />
         </div>
       )}
+      <OrderDetailsDialog sale={viewSale as unknown as DetailSale | null} onClose={() => setViewSale(null)} />
       <CancelOrderDialog
         open={!!cancelTarget}
         orderLabel={String(cancelTarget?.display_id ?? cancelTarget?.order_no ?? "")}

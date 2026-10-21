@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
 import { hasModuleAccess } from "@/lib/permissions";
-import { EmployeesClient } from "./employees-client";
+import { EmployeesTabs } from "./employees-tabs";
 
 export default async function EmployeesPage() {
   const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
@@ -10,5 +10,5 @@ export default async function EmployeesPage() {
   if (!session) redirect("/login");
   if (!(await hasModuleAccess(session.restaurantId, session.role, "employees"))) redirect("/dashboard");
 
-  return <EmployeesClient canManage={session.role === "admin" || session.role === "manager"} />;
+  return <EmployeesTabs canManage={session.role === "admin" || session.role === "manager"} />;
 }

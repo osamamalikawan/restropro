@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { TabBar, useTabParam } from "@/components/ui/tabs";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useRouter } from "next/navigation";
 import { Pencil, NotebookText, Trash2, Image as ImageIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -40,6 +42,8 @@ type Deal = {
 
 export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolean; canRemove?: boolean }) {
   const router = useRouter();
+  const { ask, tell, dialog } = useConfirm();
+  const [tab, setTab] = useTabParam(["products", "deals"] as const, "products");
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [recipeItems, setRecipeItems] = useState<RecipeItem[]>([]);
@@ -190,9 +194,12 @@ export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolea
    *  and reports stay correct. Admin only; the server enforces it too. */
   async function removeItem(kind: "product" | "deal", id: string, name: string) {
     if (
-      !confirm(
-        `Remove "${name}"?\n\nIt will disappear from the menu, the Products page and the POS. Past sales and reports are not affected.`
-      )
+      !(await ask({
+        title: `Remove "${name}"?`,
+        message: "It will disappear from the menu, the Products page and the POS. Past sales and reports are not affected.",
+        confirmLabel: "Remove",
+        danger: true,
+      }))
     )
       return;
     setRemoveError("");
@@ -268,6 +275,17 @@ export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolea
   return (
     <main className="min-h-screen bg-canvas text-ink-strong p-6 md:p-8">
       <div className="space-y-6">
+      <TabBar
+        bare
+        tabs={[
+          { id: "products", label: `Products${products.filter((p) => !p.is_deal).length ? ` (${products.filter((p) => !p.is_deal).length})` : ""}` },
+          { id: "deals", label: `Deals${deals.length ? ` (${deals.length})` : ""}` },
+        ]}
+        value={tab ?? "products"}
+        onChange={setTab}
+      />
+
+      {tab === "products" && (
       <Panel loading={loading}>
         <PanelHead title="Products" subtitle="Cost price is calculated automatically from each item's recipe">
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search product…" className={searchInputCls} />
@@ -357,8 +375,10 @@ export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolea
         </TableScroll>
         <LoadMore hasMore={pg.hasMore} loading={false} onMore={pg.showMore} />
       </Panel>
+      )}
 
-      <Panel loading={loading} loadingLabel="">
+      {tab === "deals" && (
+      <Panel loading={loading}>
         <PanelHead title="Deals" subtitle="Bundle two or more products at a special price — shown to customers under the Deals category">
           {canEdit && (
             <button onClick={openAddDeal} className={addBtnCls}>
@@ -424,6 +444,7 @@ export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolea
           </table>
         </TableScroll>
       </Panel>
+      )}
       </div>
 
       <Modal
@@ -665,6 +686,7 @@ export function ProductsClient({ canEdit, canRemove = false }: { canEdit: boolea
           }}
         />
       )}
-    </main>
+          {dialog}
+</main>
   );
 }

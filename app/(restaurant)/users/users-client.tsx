@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Panel, PanelHead, TableScroll, Th, Td, EmptyRow, Badge, IconBtn, searchInputCls, addBtnCls } from "@/components/ui/panel";
 import { Modal, Field, inputCls, btnPrimary, btnGhost } from "@/components/ui/modal";
 import { fetchJson } from "@/lib/fetch-json";
@@ -25,6 +26,7 @@ type UserRow = {
  * so there's exactly one source of truth for who can actually log in.
  */
 export function UsersClient({ canManage }: { canManage: boolean }) {
+  const { ask, tell, dialog } = useConfirm();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<RoleOption[]>([]);
@@ -120,7 +122,7 @@ export function UsersClient({ canManage }: { canManage: boolean }) {
   }
 
   async function revoke(u: UserRow) {
-    if (!confirm(`Revoke login access for ${u.employees?.name ?? "this user"}? They'll stay on the employee roster.`)) return;
+    if (!(await ask({ title: "Revoke login access?", message: `${u.employees?.name ?? "This user"} will stay on the employee roster but can no longer sign in.`, confirmLabel: "Revoke access", danger: true }))) return;
     const res = await fetch("/api/employees", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -252,6 +254,7 @@ export function UsersClient({ canManage }: { canManage: boolean }) {
           />
         </Field>
       </Modal>
-    </main>
+          {dialog}
+</main>
   );
 }

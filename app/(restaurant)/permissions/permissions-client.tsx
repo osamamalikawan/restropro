@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { ReorderableList } from "@/components/ui/reorderable-list";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 import { Panel, PanelHead, TableScroll, Th, Td, EmptyRow, Badge, IconBtn, searchInputCls, addBtnCls } from "@/components/ui/panel";
@@ -63,6 +64,7 @@ const MODULE_LABELS: Record<string, string> = {
  */
 export function PermissionsClient({ canManageUsers }: { canManageUsers: boolean }) {
   // ---- system users (formerly the standalone /dashboard/users page) ----
+  const { ask, tell, dialog } = useConfirm();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roleOptions, setRoleOptions] = useState<RoleOption[]>([]);
@@ -157,7 +159,7 @@ export function PermissionsClient({ canManageUsers }: { canManageUsers: boolean 
   }
 
   async function revokeUser(u: UserRow) {
-    if (!confirm(`Revoke login access for ${u.employees?.name ?? "this user"}? They'll stay on the employee roster.`)) return;
+    if (!(await ask({ title: "Revoke login access?", message: `${u.employees?.name ?? "This user"} will stay on the employee roster but can no longer sign in.`, confirmLabel: "Revoke access", danger: true }))) return;
     const res = await fetch("/api/employees", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -653,6 +655,7 @@ export function PermissionsClient({ canManageUsers }: { canManageUsers: boolean 
           />
         </Field>
       </Modal>
-    </main>
+          {dialog}
+</main>
   );
 }

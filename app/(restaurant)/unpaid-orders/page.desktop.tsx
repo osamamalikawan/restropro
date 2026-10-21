@@ -1,11 +1,6 @@
 'use client';
-import { UnpaidOrdersClient } from "./unpaid-orders-client";
-import { DesktopGuard } from "@/components/desktop-guard";
+import { RedirectTo } from "@/components/redirect-to";
 
 export default function UnpaidOrdersPage() {
-  return (
-    <DesktopGuard module="sales">{(c) => (
-      <UnpaidOrdersClient />
-    )}</DesktopGuard>
-  );
+  return <RedirectTo href="/sales?tab=unpaid" />;
 }

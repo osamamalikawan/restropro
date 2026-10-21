@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useRouter } from "next/navigation";
 import { RotateCw, Pencil, Trash2 } from "lucide-react";
 import { Modal, Field, inputCls, btnPrimary, btnGhost } from "@/components/ui/modal";
@@ -32,6 +33,7 @@ function stockStatus(i: Item) {
 
 export function InventoryClient() {
   const router = useRouter();
+  const { ask, tell, dialog } = useConfirm();
   const [items, setItems] = useState<Item[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [q, setQ] = useState("");
@@ -181,7 +183,7 @@ export function InventoryClient() {
   /** "Remove" hides the item (nothing is deleted). The server refuses - and says why - when the item is still used in a
    *  product recipe or in a self-made item's recipe. */
   async function removeItem(item: Item) {
-    if (!confirm(`Remove "${item.name}" from inventory?\n\nIt will be hidden from the lists. Nothing is deleted - sales and purchase history stay as they are.`)) return;
+    if (!(await ask({ title: `Remove "${item.name}"?`, message: "It will be hidden from the lists. Nothing is deleted - sales and purchase history stay as they are.", confirmLabel: "Remove", danger: true }))) return;
     setRemovingId(item.id);
     setRemoveMsg(null);
     try {
@@ -315,7 +317,7 @@ export function InventoryClient() {
                       <div className="flex items-center gap-1.5">
                         <IconBtn
                           title={i.item_type === "self_made" ? "Log production" : "Restock this item"}
-                          onClick={() => router.push(`/restock?itemId=${i.id}`)}
+                          onClick={() => router.push(`/inventory?tab=restock&itemId=${i.id}`)}
                         >
                           <RotateCw className="h-3.5 w-3.5" />
                         </IconBtn>
@@ -458,6 +460,7 @@ export function InventoryClient() {
           ))}
         </div>
       </Modal>
-    </main>
+          {dialog}
+</main>
   );
 }

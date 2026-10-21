@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useRouter } from 'next/navigation';
 import { invoke } from '@tauri-apps/api/core';
 import { initials, colorForId } from '@/lib/avatar';
@@ -17,6 +18,7 @@ type Employee = { id: string; name: string; role: string };
  */
 export default function StaffPickerPage() {
   const router = useRouter();
+  const { ask, tell, dialog } = useConfirm();
   const [restaurantName, setRestaurantName] = useState('');
   const [employees, setEmployees] = useState<Employee[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -56,7 +58,7 @@ export default function StaffPickerPage() {
   }
 
   async function switchRestaurant() {
-    if (!confirm('This signs this till out completely. The owner will need to log in again to reactivate it. Continue?')) return;
+    if (!(await ask({ title: 'Sign this till out?', message: 'This signs this till out completely. The owner will need to log in again to reactivate it.', confirmLabel: 'Sign out', danger: true }))) return;
     setResetting(true);
     try {
       await invoke('deactivate_device');
@@ -149,6 +151,7 @@ export default function StaffPickerPage() {
           error={pinError}
         />
       )}
-    </main>
+          {dialog}
+</main>
   );
 }

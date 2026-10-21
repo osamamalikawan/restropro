@@ -1,11 +1,11 @@
 'use client';
-import { PermissionsClient } from "./permissions-client";
+import { PermissionsTabs } from "./permissions-tabs";
 import { DesktopGuard } from "@/components/desktop-guard";
 
 export default function PermissionsPage() {
   return (
     <DesktopGuard module="admin">{(c) => (
-      <PermissionsClient canManageUsers={c.isAdminOrManager} />
+      <PermissionsTabs canManageUsers={c.isAdminOrManager} />
     )}</DesktopGuard>
   );
 }

@@ -109,7 +109,7 @@ export function ClockOutDialog({ open, onClose, onConfirmed }: { open: boolean; 
         unpaid: s.unpaid,
         expenses: s.expenses,
       });
-      setPrintMsg({ ok: true, text: "Sent to the receipt printer." });
+      setPrintMsg({ ok: true, text: isTauri() ? "Sent to the receipt printer." : "Print dialog opened." });
     } catch (e) {
       setPrintMsg({ ok: false, text: `Couldn't print: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
@@ -144,8 +144,8 @@ export function ClockOutDialog({ open, onClose, onConfirmed }: { open: boolean; 
       width="max-w-lg"
       footer={
         <>
-          {report && isTauri() && (
-            <button onClick={printSlip} disabled={busy || printing} className={`${btnGhost} mr-auto`} title="Print this summary on the receipt printer">
+          {report && (
+            <button onClick={printSlip} disabled={busy || printing} className={`${btnGhost} mr-auto`} title="Print this summary (receipt printer in the desktop app, print dialog in the browser)">
               {printing ? "Printing…" : "Print"}
             </button>
           )}

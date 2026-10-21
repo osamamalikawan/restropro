@@ -1,4 +1,5 @@
 "use client";
+import { OrderDetailsDialog, type DetailSale } from "@/components/order-details-dialog";
 import { useEffect, useState } from "react";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 
@@ -17,6 +18,7 @@ type Sale = {
  *  balance-due figure per row and a Collect Payment action (see
  *  /api/sales/collect-payment, collect_sale_payment() in migration 0010). */
 export function UnpaidOrdersClient() {
+  const [viewSale, setViewSale] = useState<Sale | null>(null); // the order shown in the details popup
   const [sales, setSales] = useState<Sale[] | null>(null);
   const [methods, setMethods] = useState<string[]>(["Cash"]);
   const [collecting, setCollecting] = useState<Sale | null>(null);
@@ -108,7 +110,10 @@ export function UnpaidOrdersClient() {
                     <td className="p-3 text-right font-mono">Rs {s.total.toLocaleString()}</td>
                     <td className="p-3 text-right font-mono text-ink-mid">Rs {paid.toLocaleString()}</td>
                     <td className="p-3 text-right font-mono font-semibold text-crimson-400">Rs {balance.toLocaleString()}</td>
-                    <td className="p-3 text-right">
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <button onClick={() => setViewSale(s)} className="mr-3 text-xs font-semibold text-chili-500 hover:underline" title="View the order and print its invoice">
+                        View
+                      </button>
                       <button
                         onClick={() => openCollect(s)}
                         className="rounded-md bg-chili-500 hover:bg-chili-600 text-white text-xs font-semibold px-3 py-1.5"
@@ -183,6 +188,7 @@ export function UnpaidOrdersClient() {
           </div>
         </div>
       )}
+      <OrderDetailsDialog sale={viewSale as unknown as DetailSale | null} onClose={() => setViewSale(null)} />
     </main>
   );
 }

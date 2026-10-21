@@ -70,7 +70,7 @@ export function EmployeeLedgerClient() {
     <main className="min-h-screen bg-canvas text-ink-strong p-6 md:p-8">
       {loadError && (
         <p className="mb-4 rounded-lg border border-crimson-500/30 bg-crimson-500/10 px-3 py-2 text-xs text-crimson-400">
-          Couldn&apos;t load employee ledger data: {loadError}
+          Couldn&apos;t load employee payments: {loadError}
         </p>
       )}
       <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5 items-start">

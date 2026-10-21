@@ -36,6 +36,7 @@ export function RecipesProductionClient() {
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [productions, setProductions] = useState<Production[]>([]);
   const [dealIds, setDealIds] = useState<string[]>([]); // deals are not shown in Product Recipes
+  const [withRecipe, setWithRecipe] = useState<string[] | null>(null); // products that already have a recipe (null = unknown)
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -47,8 +48,10 @@ export function RecipesProductionClient() {
       fetchJson<{ inventoryItems: InventoryItem[] }>("/api/inventory"),
       fetchJson<{ productions: Production[] }>("/api/productions"),
       fetchJson<{ dealIds: string[] }>("/api/recipes?deals=1"),
-    ]).then(([p, i, pr, dl]) => {
+      fetchJson<{ withRecipe: string[] }>("/api/recipes?summary=1"),
+    ]).then(([p, i, pr, dl, wr]) => {
       setDealIds(dl.ok ? dl.data?.dealIds ?? [] : []);
+      setWithRecipe(wr.ok ? wr.data?.withRecipe ?? [] : null);
       const failed = [p, i, pr].find((r) => !r.ok); // (the deals list is optional)
       setLoadError(failed ? failed.error : "");
       setProducts(p.ok ? p.data?.products ?? [] : []);
@@ -95,7 +98,7 @@ export function RecipesProductionClient() {
         ))}
       </div>
 
-      {tab === "product" && <ProductRecipesTab products={products.filter((p) => !p.is_deal && !dealIds.includes(p.id))} rawItems={rawItems} initialProductId={searchParams.get("productId")} />}
+      {tab === "product" && <ProductRecipesTab products={products.filter((p) => !p.is_deal && !dealIds.includes(p.id))} withRecipe={withRecipe} onRecipeState={(id, has) => setWithRecipe((prev) => (prev === null ? prev : has ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)))} rawItems={rawItems} initialProductId={searchParams.get("productId")} />}
       {tab === "selfmade" && <SelfMadeRecipesTab selfMadeItems={selfMadeItems} rawItems={rawItems} />}
       {tab === "history" && <HistoryTab productions={productions} />}
     </main>
@@ -124,7 +127,19 @@ function convertQty(qty: number, from: string, to: string): number | null {
 }
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
-function ProductRecipesTab({ products, rawItems, initialProductId }: { products: Product[]; rawItems: InventoryItem[]; initialProductId: string | null }) {
+function ProductRecipesTab({
+  products,
+  rawItems,
+  initialProductId,
+  withRecipe,
+  onRecipeState,
+}: {
+  products: Product[];
+  rawItems: InventoryItem[];
+  initialProductId: string | null;
+  withRecipe: string[] | null;
+  onRecipeState: (productId: string, hasRecipe: boolean) => void;
+}) {
   const [productId, setProductId] = useState(initialProductId && products.some((p) => p.id === initialProductId) ? initialProductId : products[0]?.id ?? "");
   const [lines, setLines] = useState<RecipeLine[]>([]);
   const [newItemId, setNewItemId] = useState("");
@@ -200,6 +215,7 @@ function ProductRecipesTab({ products, rawItems, initialProductId }: { products:
         return;
       }
       await loadLines(productId); // show what is really stored now
+      onRecipeState(productId, lines.length > 0);
       setSaved(lines.length ? `Recipe saved - ${lines.length} ingredient${lines.length === 1 ? "" : "s"}` : "Recipe cleared");
     } catch {
       setError("Couldn't reach the server - the recipe was not saved.");
@@ -214,16 +230,46 @@ function ProductRecipesTab({ products, rawItems, initialProductId }: { products:
       <div className="p-5 space-y-4">
         {error && <p className={ERR}>{error}</p>}
         {saved && <p className={OK}>{saved}</p>}
-        <label className="block">
+        <div>
           <span className="mb-1 block text-xs font-medium text-ink-mid">Menu item</span>
-          <select value={productId} onChange={(e) => setProductId(e.target.value)} className={inputCls}>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+          <SearchSelect
+            options={products.map((p) => ({ id: p.id, label: p.name, hint: withRecipe && !withRecipe.includes(p.id) ? "no recipe yet" : undefined }))}
+            value={productId}
+            onChange={(id) => id && setProductId(id)}
+            placeholder="Search menu item…"
+            emptyText="No menu item matches"
+          />
+        </div>
+
+        {withRecipe && (
+          <div className="rounded-xl border border-line bg-raised/40 p-3">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-ink-strong">
+                Products without a recipe <span className="text-ink-faint">({products.filter((p) => !withRecipe.includes(p.id)).length})</span>
+              </span>
+              <span className="text-[11px] text-ink-faint">tap one to add its recipe</span>
+            </div>
+            {products.filter((p) => !withRecipe.includes(p.id)).length === 0 ? (
+              <p className="text-xs text-basil-400">Every product has a recipe.</p>
+            ) : (
+              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+                {products
+                  .filter((p) => !withRecipe.includes(p.id))
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setProductId(p.id)}
+                      className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                        productId === p.id ? "border-chili-500 bg-chili-500 text-white" : "border-line bg-surface text-ink-mid hover:border-chili-500 hover:text-ink-strong"
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1.5">
           {lines.map((l) => (

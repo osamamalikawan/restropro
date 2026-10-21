@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
 import { hasModuleAccess } from "@/lib/permissions";
-import { SettingsClient } from "./settings-client";
+import { SettingsTabs } from "./settings-tabs";
 
 /**
  * Settings now also hosts the Tables & Delivery panels (folded in the same way Payment
@@ -26,7 +26,7 @@ export default async function SettingsPage() {
   if (!canSettings && !canTables) redirect("/dashboard");
 
   return (
-    <SettingsClient
+    <SettingsTabs
       canSettings={canSettings}
       canTables={canTables}
       canManageTables={session.role === "admin" || session.role === "manager"}

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import Link from "next/link";
 import { ArrowLeft, ChevronDown, Minus, Pause, Plus, Search, ShoppingBag, X } from "lucide-react";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
@@ -137,6 +138,7 @@ export function PosClient({
    *  provides the header/back navigation, so the POS drops its own top bar and fits under it. */
   withShell?: boolean;
 }) {
+  const { ask, tell, dialog } = useConfirm();
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tables, setTables] = useState<Table[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
@@ -489,7 +491,7 @@ export function PosClient({
     setLastReceipt(null);
   }
   function discardHeld(id: string) {
-    if (window.confirm("Discard this held ticket?")) setHeld((h) => h.filter((x) => x.id !== id));
+    ask({ title: "Discard held ticket?", message: "The items on this held ticket will be thrown away.", confirmLabel: "Discard", danger: true }).then((ok) => ok && setHeld((h) => h.filter((x) => x.id !== id)));
   }
   function heldName(t: HeldTicket) {
     if (t.orderType === "dine_in") {
@@ -1666,6 +1668,7 @@ export function PosClient({
           }}
         />
       )}
-    </main>
+          {dialog}
+</main>
   );
 }

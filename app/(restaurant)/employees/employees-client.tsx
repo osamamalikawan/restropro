@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { IdCard, Pencil, ArrowLeft, UserX, RotateCcw, Search } from "lucide-react";
 import { Modal, Field, inputCls, btnPrimary, btnGhost } from "@/components/ui/modal";
 import { Panel, PanelHead, TableScroll, Th, Td, EmptyRow, Avatar, Badge, IconBtn, KpiCard, addBtnCls } from "@/components/ui/panel";
@@ -36,6 +37,7 @@ function roleLabel(role: string): string {
 }
 
 export function EmployeesClient({ canManage }: { canManage: boolean }) {
+  const { ask, tell, dialog } = useConfirm();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<RoleOption[]>([]);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
@@ -198,7 +200,7 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
   }
 
   async function markLeft(id: string) {
-    if (!confirm("Mark this employee as left? Their record is kept, but login access (if any) is disabled immediately.")) return;
+    if (!(await ask({ title: "Mark employee as left?", message: "Their record is kept, but login access (if any) is disabled immediately.", confirmLabel: "Mark as left", danger: true }))) return;
     setBusyId(id);
     const res = await fetchJson("/api/employees", {
       method: "POST",
@@ -207,7 +209,7 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
     });
     setBusyId(null);
     if (!res.ok) {
-      alert(res.error);
+      await tell({ title: "Could not update the employee", message: res.error });
       return;
     }
     await load();
@@ -222,7 +224,7 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
     });
     setBusyId(null);
     if (!res.ok) {
-      alert(res.error);
+      await tell({ title: "Could not update the employee", message: res.error });
       return;
     }
     await load();
@@ -331,6 +333,8 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
 
   function renderModal() {
     return (
+      <>
+      {dialog}
       <Modal
         busy={saving}
         open={modalOpen}
@@ -407,6 +411,7 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
           PIN access can also be granted or removed later from Users &amp; Permissions.
         </p>
       </Modal>
+      </>
     );
   }
 

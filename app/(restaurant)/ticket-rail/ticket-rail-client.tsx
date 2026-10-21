@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useRouter } from "next/navigation";
 import { Bell, BellOff, Bike, CheckCheck, ChevronLeft, ChevronRight, Printer, Wallet, X } from "lucide-react";
 import { LoadingOverlay, PageLoader } from "@/components/ui/loading";
@@ -78,6 +79,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
   const router = useRouter();
   const heldKey = `rp_pos_held_${restaurantId}`;
 
+  const { ask, tell, dialog } = useConfirm();
   const [sales, setSales] = useState<Sale[]>([]);
   const [held, setHeld] = useState<Held[]>([]);
   const [tables, setTables] = useState<{ id: string; number: string }[]>([]);
@@ -310,7 +312,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
   async function completeAll() {
     const todo = cards.filter((c) => c.sale && (c.col === "New" || c.col === "Preparing")).map((c) => c.sale!);
     if (todo.length === 0) return;
-    if (!confirm(`Mark ${todo.length} order${todo.length === 1 ? "" : "s"} in Active and Preparing as Completed?`)) return;
+    if (!(await ask({ title: "Complete all orders?", message: `Mark ${todo.length} order${todo.length === 1 ? "" : "s"} in Active and Preparing as Completed?`, confirmLabel: "Mark completed" }))) return;
     setError("");
     setBulkBusy(true);
     const ids = new Set(todo.map((s) => s.id));
@@ -334,7 +336,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
 
   async function cancelTicket(card: Card) {
     if (card.held) {
-      if (confirm("Discard this held ticket?")) writeHeld(readHeld().filter((t) => t.id !== card.held!.id));
+      if (await ask({ title: "Discard held ticket?", message: "The items on this held ticket will be thrown away.", confirmLabel: "Discard", danger: true })) writeHeld(readHeld().filter((t) => t.id !== card.held!.id));
       return;
     }
     setCancelError("");
@@ -817,6 +819,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
         )}
       </Modal>
 
-    </main>
+          {dialog}
+</main>
   );
 }

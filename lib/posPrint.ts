@@ -5,6 +5,7 @@
 // NOTE: deliberately self-contained (same localStorage keys + Tauri commands as
 // app/(restaurant)/printer-settings/printers.ts). The offline desktop build moves the whole
 // app/(restaurant) folder away, so the POS must not import from it.
+import { escapeHtml as esc2, printHtmlDocument, receiptPage } from "@/lib/print-html";
 type PrinterConfig =
   | { mode: "none" }
   | { mode: "usb"; printerName: string }
@@ -405,8 +406,37 @@ export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[
 }
 
 /** Sends the slip/invoice to the matching printer role. Throws a readable Error when it can't. */
+const rs = (n: number | undefined) => `Rs ${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+
+/** The invoice / kitchen slip as a receipt-width web page - what the browser's print dialog shows when there is no
+ *  receipt printer attached (the web app). Urdu item names print as they appear on screen. */
+export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, orderNo: string | number, label?: string): string {
+  const name = (t: string) => `<span dir="auto">${esc2(t)}</span>`;
+  const when = new Date().toLocaleString();
+  if (action === "kitchen") {
+    const items = s.items.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
+    return receiptPage(s.paper, "Kitchen slip", `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div><hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`);
+  }
+  const row = (l: string, r: string, bold = false) => `<div class="r${bold ? " b" : ""}"><span>${esc2(l)}</span><span>${esc2(r)}</span></div>`;
+  const items = s.items
+    .map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n">${name(i.name)}</span><span class="p">${esc2(rs(i.price * i.qty))}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`)
+    .join("");
+  const head = [s.restaurantName ? `<div class="title">${esc2(s.restaurantName)}</div>` : "", s.address ? `<div class="c">${esc2(s.address)}</div>` : "", s.phone ? `<div class="c">${esc2(s.phone)}</div>` : "", s.header ? `<div class="c">${esc2(s.header)}</div>` : ""].join("");
+  const body = `${head}<hr/><div class="c b">INVOICE #${esc2(String(orderNo))}</div><div class="c sm">${esc2(when)}</div>
+    ${row("Type", s.orderTypeLabel)}${s.cashier ? row("Cashier", s.cashier) : ""}${s.customerName ? row("Customer", s.customerName) : ""}${s.customerPhone ? row("Phone", s.customerPhone) : ""}
+    ${s.deliveryArea ? row("Area", s.deliveryArea) : ""}${s.deliveryAddress ? `<div class="t">Address: ${esc2(s.deliveryAddress)}</div>` : ""}<hr/>${items}${s.orderNote ? `<div class="t">Note: ${esc2(s.orderNote)}</div>` : ""}<hr/>
+    ${row("Subtotal", rs(s.subtotal))}${s.discount ? row("Discount", `- ${rs(s.discount)}`) : ""}${s.delivery ? row("Delivery", rs(s.delivery)) : ""}${s.serviceCharge ? row(s.serviceLabel || "Service charge", rs(s.serviceCharge)) : ""}${s.tax ? row(s.taxLabel || "Tax", rs(s.tax)) : ""}${s.fee ? row("FBR fee", rs(s.fee)) : ""}
+    <hr/>${row("TOTAL", rs(s.total), true)}${s.payments.length ? `<hr/>${s.payments.map((p) => row(p.method, rs(p.amount))).join("")}` : ""}
+    ${s.fbr?.enabled ? `<hr/><div class="c sm">NTN ${esc2(s.fbr.ntn)} · STRN ${esc2(s.fbr.strn)} · POS ${esc2(s.fbr.posId)}</div>` : ""}${s.footer ? `<hr/><div class="c">${esc2(s.footer)}</div>` : ""}`;
+  return receiptPage(s.paper, `Invoice ${orderNo}`, body);
+}
+
 export async function printSale(action: Exclude<SaveAction, "save">, s: SaleSnapshot, orderNo: string | number, label?: string) {
-  if (!hasTauri()) throw new Error("printing works in the desktop app only");
+  if (!hasTauri()) {
+    // web: no receipt printer to talk to - open the browser's print dialog with the same content
+    printHtmlDocument(saleHtml(action, s, orderNo, label));
+    return;
+  }
   if (hasUrdu(JSON.stringify(s))) await ensureUrduFont(); // canvas needs the font loaded before it draws
   if (action === "kitchen") await printToRole("kitchen", buildKitchenSlip(s, orderNo, label));
   else await printToRole("receipt", buildInvoice(s, orderNo));
@@ -464,7 +494,28 @@ export function buildShiftSlip(s: ShiftSlip): number[] {
 
 /** Prints the clock-out summary on the receipt printer. Throws a readable Error when it can't. */
 export async function printShiftSlip(s: ShiftSlip) {
-  if (!hasTauri()) throw new Error("printing works in the desktop app only");
+  if (!hasTauri()) {
+    // web: the browser's print dialog, same figures
+    const rows: SlipRow[] = [
+      { text: s.employeeName || "", center: true, bold: true },
+      { rule: true },
+      { left: "Clock in", right: slipTime(s.clockInAt) },
+      { left: "Clock out", right: slipTime(s.clockOutAt) },
+      { left: "Duration", right: s.durationText, bold: true },
+      { rule: true },
+      { left: "Total sales", right: `${s.orders} order${s.orders === 1 ? "" : "s"}` },
+      { left: "Total sale amount", right: slipMoney(s.salesAmount), bold: true },
+      { left: "Cash", right: slipMoney(s.cash) },
+      { left: "Other accounts", right: slipMoney(s.otherTotal) },
+      ...s.other.map((o) => ({ left: `  ${o.method}`, right: slipMoney(o.amount) })),
+      ...(s.unpaid > 0 ? [{ left: "Still unpaid", right: slipMoney(s.unpaid) }] : []),
+      { left: "Expenses", right: slipMoney(s.expenses) },
+      { text: "" },
+      { text: "Signature: ______________________" },
+    ];
+    await printSimpleSlip({ restaurantName: s.restaurantName, paper: s.paper, title: "CLOCK OUT", rows });
+    return;
+  }
   await printToRole("receipt", buildShiftSlip(s));
 }
 
@@ -503,32 +554,20 @@ export function buildSimpleSlip(s: SimpleSlip): number[] {
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function printInBrowser(s: SimpleSlip) {
-  const width = String(s.paper) === "58" ? "58mm" : "80mm";
   const rows = s.rows
     .map((r) => {
-      if ("rule" in r) return '<hr/>';
+      if ("rule" in r) return "<hr/>";
       if ("text" in r) return `<div class="t${r.center ? " c" : ""}${r.bold ? " b" : ""}">${r.text ? esc(r.text) : "&nbsp;"}</div>`;
       return `<div class="r${r.bold ? " b" : ""}"><span>${esc(r.left)}</span><span>${esc(r.right ?? "")}</span></div>`;
     })
     .join("");
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.title)}</title><style>
-    @page { size: ${width} auto; margin: 4mm; }
-    body { width: ${width}; margin: 0 auto; font: 12px/1.4 "Courier New", monospace; color: #000; }
-    .h { text-align: center; font-weight: bold; } .title { text-align: center; font-weight: bold; font-size: 16px; margin: 2px 0; }
-    hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
-    .r { display: flex; justify-content: space-between; gap: 8px; } .r span:last-child { text-align: right; }
-    .t { word-break: break-word; } .c { text-align: center; } .b { font-weight: bold; }
-  </style></head><body>${s.restaurantName ? `<div class="h">${esc(s.restaurantName)}</div>` : ""}<div class="title">${esc(s.title)}</div><hr/>${rows}<hr/><div class="c">Printed ${esc(new Date().toLocaleString())}</div></body></html>`;
-  const w = window.open("", "_blank", "width=420,height=640");
-  if (!w) throw new Error("the browser blocked the print window - allow pop-ups for this site");
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  setTimeout(() => {
-    w.print();
-    w.close();
-  }, 250);
+  printHtmlDocument(
+    receiptPage(
+      s.paper,
+      s.title,
+      `${s.restaurantName ? `<div class="title">${esc(s.restaurantName)}</div>` : ""}<div class="title">${esc(s.title)}</div><hr/>${rows}<hr/><div class="c">Printed ${esc(new Date().toLocaleString())}</div>`
+    )
+  );
 }
 
 /** Prints a bill. Returns where it went: "printer" (receipt printer, desktop app) or "browser" (print dialog). */

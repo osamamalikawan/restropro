@@ -1,9 +1,6 @@
 'use client';
-import { ShiftRecordsClient } from "./shift-records-client";
-import { DesktopGuard } from "@/components/desktop-guard";
+import { RedirectTo } from "@/components/redirect-to";
 
 export default function ShiftRecordsPage() {
-  return (
-    <DesktopGuard module="employees">{() => <ShiftRecordsClient />}</DesktopGuard>
-  );
+  return <RedirectTo href="/permissions?tab=shifts" />;
 }

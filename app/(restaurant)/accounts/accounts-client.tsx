@@ -1,13 +1,13 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ArrowDown, Equal, Hourglass, FileDown } from "lucide-react";
+import { ArrowUp, ArrowDown, Equal, Hourglass, Printer } from "lucide-react";
 import { Modal, Field, inputCls, btnPrimary, btnGhost } from "@/components/ui/modal";
 import { Panel, PanelHead, TableScroll, Th, Td, EmptyRow, Badge, KpiCard, addBtnCls, searchInputCls } from "@/components/ui/panel";
 import { DateRange, rangeToQuery } from "@/components/ui/date-range";
 import { fmtMoney, fmtDateTime, todayISO } from "@/lib/format";
 import { fetchJson } from "@/lib/fetch-json";
 import { LoadMore, useDebounced } from "@/components/ui/load-more";
-import { buildTablePdf, downloadPdf } from "@/lib/simple-pdf";
+import { printReport } from "@/lib/report-print";
 
 type AccountEntry = { id: string; txn_date: string; created_at?: string; description: string; category: string; type: "income" | "expense"; amount: number };
 type Supplier = { id: string };
@@ -116,9 +116,10 @@ export function AccountsClient() {
     });
   }, [entries, totals.net]);
 
-  /** PDF of the whole filtered ledger (not just the rows loaded on screen): every page is fetched, newest first,
-   *  up to 5,000 entries, with the same running balance as the table. */
-  async function exportPdf() {
+  /** Prints the whole filtered ledger (not just the rows loaded on screen): every page is fetched, newest first, up to
+   *  5,000 entries, with the same running balance as the table. Opens the print dialog (web and desktop app) - from
+   *  there it can be printed or saved as a PDF. */
+  async function printLedger() {
     setExporting(true);
     setLoadError("");
     try {
@@ -154,30 +155,29 @@ export function AccountsClient() {
 
       const when = (v: string) => new Date(v).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
       const period = from || to ? `Period: ${from ? when(from) : "the beginning"} to ${to ? when(to) : "now"}` : "Period: all dates";
-      const green: [number, number, number] = [0.09, 0.6, 0.3];
-      const red: [number, number, number] = [0.8, 0.2, 0.2];
-      const bytes = buildTablePdf({
+      const green = "#17994d";
+      const red = "#cc3333";
+      printReport({
         title: "Accounts ledger",
-        lines: [period, ...(q ? [`Search: "${q}"`] : []), `Generated: ${when(new Date().toISOString())}`],
+        lines: [period, ...(q ? [`Search: "${q}"`] : []), `Printed: ${when(new Date().toISOString())}`],
         summary: [
           { label: "Total income", value: fmtMoney(totals.income), color: green },
           { label: "Total expense", value: fmtMoney(totals.expense), color: red },
           { label: "Net income", value: fmtMoney(totals.net) },
         ],
         columns: [
-          { header: "Date", width: 120 },
-          { header: "Description", width: 270 },
-          { header: "Category", width: 120 },
-          { header: "Type", width: 60 },
-          { header: "Amount", width: 90, align: "right", color: (_c, r) => (r[3] === "Income" ? green : red) },
-          { header: "Balance", width: 102, align: "right" },
+          { header: "Date", width: "15%" },
+          { header: "Description", width: "34%" },
+          { header: "Category", width: "16%" },
+          { header: "Type", width: "8%" },
+          { header: "Amount", align: "right", color: (_c, r) => (r[3] === "Income" ? green : red) },
+          { header: "Balance", align: "right" },
         ],
         rows,
         note: more ? `Showing the newest ${all.length} entries - narrow the date range to include the rest.` : `${all.length} ${all.length === 1 ? "entry" : "entries"}`,
       });
-      downloadPdf(bytes, `accounts-ledger-${new Date().toISOString().slice(0, 10)}.pdf`);
     } catch (e) {
-      setLoadError(`Couldn't create the PDF: ${e instanceof Error ? e.message : String(e)}`);
+      setLoadError(`Couldn't print: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setExporting(false);
     }
@@ -227,12 +227,12 @@ export function AccountsClient() {
         <PanelHead title="Ledger" subtitle="Income & expense transactions">
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search description…" className={searchInputCls} />
           <button
-            onClick={exportPdf}
+            onClick={printLedger}
             disabled={exporting || loading}
             className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-raised px-3 py-2 text-sm font-semibold text-ink-mid transition-colors hover:border-chili-500/60 hover:text-ink-strong disabled:opacity-50"
           >
-            <FileDown className="h-4 w-4" />
-            {exporting ? "Creating PDF…" : "PDF"}
+            <Printer className="h-4 w-4" />
+            {exporting ? "Preparing…" : "Print"}
           </button>
           <button onClick={openAdd} className={addBtnCls}>
             + Add entry

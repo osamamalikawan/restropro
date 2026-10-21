@@ -13,6 +13,21 @@ export async function GET(req: Request) {
   const productId = sp.get("productId");
   const admin = createAdminClient();
 
+  // ?summary=1 - ids of the (non-deal) products that already have a recipe, so the page can list the ones that don't
+  if (sp.get("summary")) {
+    let prods = await admin.from("products").select("id").eq("restaurant_id", session.restaurantId).eq("is_deal", false).is("deleted_at", null);
+    if (prods.error) prods = await admin.from("products").select("id").eq("restaurant_id", session.restaurantId); // older databases
+    if (prods.error) return NextResponse.json({ error: prods.error.message }, { status: 500 });
+    const ids = (prods.data ?? []).map((r) => r.id as string);
+    const withRecipe = new Set<string>();
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data, error } = await admin.from("recipe_items").select("product_id").in("product_id", ids.slice(i, i + 150));
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      for (const r of data ?? []) withRecipe.add(r.product_id as string);
+    }
+    return NextResponse.json({ withRecipe: [...withRecipe] });
+  }
+
   // ?deals=1 - just the ids of this restaurant's deals, so the Recipes page can leave them out of its product list
   // (a deal has no recipe of its own: it is built from the products inside it)
   if (sp.get("deals")) {

@@ -44,7 +44,7 @@ export function EmployeeAttendancePanel({ employeeId }: { employeeId: string }) 
       </div>
       <Panel loading={loading}>
         <PanelHead title="Attendance" subtitle="Latest 15 clock-ins and clock-outs">
-          <Link href="/attendance" className="text-xs font-semibold text-chili-500 hover:underline">
+          <Link href="/employees?tab=attendance" className="text-xs font-semibold text-chili-500 hover:underline">
             Open Attendance
           </Link>
         </PanelHead>
