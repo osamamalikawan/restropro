@@ -1,11 +1,14 @@
-'use client';
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
+import { hasModuleAccess } from "@/lib/permissions";
 import { EmployeesTabs } from "./employees-tabs";
-import { DesktopGuard } from "@/components/desktop-guard";
 
-export default function EmployeesPage() {
-  return (
-    <DesktopGuard module="employees">{(c) => (
-      <EmployeesTabs canManage={c.isAdminOrManager} />
-    )}</DesktopGuard>
-  );
+export default async function EmployeesPage() {
+  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
+  const session = await verifyStaffSessionToken(token);
+  if (!session) redirect("/login");
+  if (!(await hasModuleAccess(session.restaurantId, session.role, "employees"))) redirect("/dashboard");
+
+  return <EmployeesTabs canManage={session.role === "admin" || session.role === "manager"} />;
 }

@@ -1,11 +1,13 @@
-'use client';
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
 import { TablesDeliveryClient } from "./tables-delivery-client";
-import { DesktopGuard } from "@/components/desktop-guard";
 
-export default function TablesDeliveryPage() {
-  return (
-    <DesktopGuard roles={["admin", "manager"]}>{(c) => (
-      <TablesDeliveryClient />
-    )}</DesktopGuard>
-  );
+export default async function TablesDeliveryPage() {
+  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
+  const session = await verifyStaffSessionToken(token);
+  if (!session) redirect("/login");
+  if (session.role !== "admin" && session.role !== "manager") redirect("/dashboard");
+
+  return <TablesDeliveryClient />;
 }
