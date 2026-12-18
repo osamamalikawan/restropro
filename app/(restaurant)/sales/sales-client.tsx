@@ -108,7 +108,13 @@ export function SalesClient({ canCancel }: { canCancel: boolean }) {
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setCancelError(d.error ?? "Couldn't cancel the order");
+      if (d.code === "note_required") {
+        // the order was moved to Completed after this page loaded: switch the popup to "reason required"
+        setCancelTarget({ ...sale, kitchen_status: "Completed" });
+        setCancelError("This order is Completed, so a reason is required to cancel it. Add one below.");
+      } else {
+        setCancelError(d.error ?? "Couldn't cancel the order");
+      }
       setCancellingId(null);
       return;
     }

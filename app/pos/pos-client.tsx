@@ -23,6 +23,12 @@ import {
   isTauri,
 } from "@/lib/posData";
 import { displayName, hexToRgba, isHexColor } from "@/lib/urdu";
+import { getPosLayout, type PosLayout } from "@/lib/pos-layout";
+import { ActiveOrdersRail } from "./active-orders-rail";
+import { TableStrip } from "./table-strip";
+import { QtyInput } from "./qty-input";
+import { CancelOrderDialog, stageOf } from "@/components/cancel-order-dialog";
+import { useActiveOrders, type ActiveOrder } from "./use-active-orders";
 
 type Product = {
   id: string;
@@ -69,6 +75,9 @@ type HeldTicket = {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+// Quantities can be fractions (0.7, 1.3); round to 2 decimals like the database so floats never leak into totals.
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const lineAmount = (price: number, qty: number) => round2(price * qty);
 const categoryOf = (p: Product) => {
   const mc = p.menu_categories;
   const name = Array.isArray(mc) ? mc[0]?.name : mc?.name;
@@ -130,6 +139,7 @@ export function PosClient({
   restaurantName,
   cashierName,
   withShell = false,
+  canCancel = true,
 }: {
   restaurantId: string;
   restaurantName: string;
@@ -137,6 +147,8 @@ export function PosClient({
   /** true when rendered inside the dashboard shell (sidebar + topbar) — the shell already
    *  provides the header/back navigation, so the POS drops its own top bar and fits under it. */
   withShell?: boolean;
+  /** Orders-rail layout: may this person cancel an order from the edit panel? (admin / manager) */
+  canCancel?: boolean;
 }) {
   const { ask, tell, dialog } = useConfirm();
   const [products, setProducts] = useState<Product[] | null>(null);
@@ -166,6 +178,31 @@ export function PosClient({
     if (Number.isFinite(saved) && saved >= 300) setSideWidth(Math.min(saved, 720));
   }, []);
   const clampSide = (w: number) => Math.round(Math.max(300, Math.min(w, 720, window.innerWidth * 0.6)));
+  // Layout chosen in Settings -> POS controls (per device): "classic" or "rail" (active orders column + inline checkout).
+  const [layout, setLayout] = useState<PosLayout>("classic");
+  useEffect(() => {
+    const read = () => setLayout(getPosLayout());
+    read();
+    window.addEventListener("focus", read);
+    window.addEventListener("storage", read);
+    return () => {
+      window.removeEventListener("focus", read);
+      window.removeEventListener("storage", read);
+    };
+  }, []);
+  const isRail = layout === "rail";
+  // Active orders column width (rail layout, md and up): drag its right edge; remembered on this device.
+  const [railWidth, setRailWidth] = useState(320);
+  const [railResizing, setRailResizing] = useState(false);
+  useEffect(() => {
+    const saved = Number(localStorage.getItem("rp_pos_rail_w"));
+    if (Number.isFinite(saved) && saved >= 260) setRailWidth(Math.min(saved, 480));
+  }, []);
+  const clampRail = (w: number) => Math.round(Math.max(260, Math.min(w, 480, window.innerWidth * 0.35)));
+  const active = useActiveOrders(isRail);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState("");
   const [clockOutOpen, setClockOutOpen] = useState(false); // desktop POS: "Clock out & switch cashier" popup
   const [profile, setProfile] = useState({ address: "", phone: "" });
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -204,7 +241,7 @@ export function PosClient({
   const [isResumed, setIsResumed] = useState(false);
   // Editing a saved order (opened from Ticket Rail -> Edit, /pos?edit=<saleId>): the order's own data is loaded into
   // the cart and "Save changes" updates that order instead of creating a new one.
-  const [editSale, setEditSale] = useState<{ id: string; label: string } | null>(null);
+  const [editSale, setEditSale] = useState<{ id: string; label: string; kitchen?: string } | null>(null);
   const [editLoading, setEditLoading] = useState(false);
   const urlHandled = useRef(false);
   const [brokenImgs, setBrokenImgs] = useState<Record<string, true>>({});
@@ -327,16 +364,19 @@ export function PosClient({
     setLastReceipt(null);
     setCart((prev) => {
       const existing = prev.find((l) => l.productId === p.id);
-      if (existing) return prev.map((l) => (l.productId === p.id ? { ...l, qty: l.qty + 1 } : l));
+      if (existing) return prev.map((l) => (l.productId === p.id ? { ...l, qty: round2(l.qty + 1) } : l));
       return [...prev, { productId: p.id, name: displayName(p, settings.urdu), price: p.price, qty: 1 }];
     });
   }
   function changeQty(productId: string, delta: number) {
     setCart((prev) =>
       prev
-        .map((l) => (l.productId === productId ? { ...l, qty: l.qty + delta } : l))
+        .map((l) => (l.productId === productId ? { ...l, qty: round2(l.qty + delta) } : l))
         .filter((l) => l.qty > 0)
     );
+  }
+  function setQty(productId: string, qty: number) {
+    setCart((prev) => prev.map((l) => (l.productId === productId ? { ...l, qty: round2(qty) } : l)).filter((l) => l.qty > 0));
   }
   function openNote(productId: string) {
     setNoteFor(productId);
@@ -428,9 +468,9 @@ export function PosClient({
     setPayRows((rows) => (rows.length > 1 ? rows.filter((r) => r.id !== id) : rows));
   }
 
-  const subtotal = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const subtotal = round2(cart.reduce((s, l) => s + lineAmount(l.price, l.qty), 0));
   const delivery = orderType === "delivery" ? deliveryCharge : 0;
-  const itemCount = cart.reduce((s, l) => s + l.qty, 0);
+  const itemCount = round2(cart.reduce((s, l) => s + l.qty, 0));
 
   // Tax follows how the customer pays: the method carrying the most money decides cash vs card rate.
   const primaryMethod = (() => {
@@ -501,7 +541,7 @@ export function PosClient({
     return TYPE_TAG[t.orderType];
   }
   function heldTotal(t: HeldTicket) {
-    const sub = t.cart.reduce((s, l) => s + l.price * l.qty, 0);
+    const sub = round2(t.cart.reduce((s, l) => s + lineAmount(l.price, l.qty), 0));
     return sub + (t.orderType === "delivery" ? t.deliveryCharge : 0); // before tax — tax depends on how it gets paid
   }
 
@@ -556,7 +596,7 @@ export function PosClient({
       setOrderNote(sale.order_note ?? "");
       setDiscountMode("amount");
       setDiscountInput(Number(sale.discount_amount) > 0 ? String(Number(sale.discount_amount)) : "");
-      setEditSale({ id: sale.id, label: String(sale.display_id ?? sale.order_no) });
+      setEditSale({ id: sale.id, label: String(sale.display_id ?? sale.order_no), kitchen: sale.kitchen_status });
       setIsResumed(false);
       setLastReceipt(null);
       setSheetOpen(true); // on a phone the order panel is a sheet: show it
@@ -568,7 +608,56 @@ export function PosClient({
   }
 
   function leaveEdit() {
+    if (isRail) {
+      // Orders-rail layout: stay on the POS, clear the edit and refresh the active orders column
+      setEditSale(null);
+      setCart([]);
+      setOrderNote("");
+      setDiscountInput("");
+      setDiscountMode("amount");
+      setTableId("");
+      setAreaId("");
+      setDeliveryCharge(0);
+      setIsResumed(false);
+      setError("");
+      setSubmitting(false);
+      setSheetOpen(false);
+      active.reload();
+      return;
+    }
     window.location.href = "/ticket-rail";
+  }
+
+  /** Orders-rail layout: cancel the order being edited, then clear the panel and drop it from the Active orders column. */
+  async function confirmCancelOrder(note: string) {
+    if (!editSale) return;
+    const id = editSale.id;
+    setCancelBusy(true);
+    setCancelError("");
+    try {
+      const res = await fetch("/api/sales/cancel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ saleId: id, note }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        if (d.code === "note_required") {
+          setEditSale((cur) => (cur ? { ...cur, kitchen: "Completed" } : cur)); // now Completed: the popup asks for a reason
+          setCancelError("This order is Completed, so a reason is required to cancel it. Add one below.");
+        } else {
+          setCancelError(d.error || "Couldn't cancel the order");
+        }
+        return;
+      }
+      setCancelOpen(false);
+      active.removeLocal(id);
+      leaveEdit(); // clears the edit and refreshes the column
+    } catch {
+      setCancelError("Couldn't reach the server - the order was not cancelled.");
+    } finally {
+      setCancelBusy(false);
+    }
   }
 
   async function saveEdit() {
@@ -713,6 +802,7 @@ export function PosClient({
     setIsResumed(false);
     setCheckoutOpen(false);
     setSheetOpen(false);
+    if (isRail) active.reload();
     setOrderNote("");
     setDiscountInput("");
     setDiscountMode("amount");
@@ -785,6 +875,519 @@ export function PosClient({
     );
   const qtyInCart = (id: string) => cart.find((l) => l.productId === id)?.qty ?? 0;
 
+
+  // Tables that already have a live order (rail layout's table strip)
+  const occupiedTables: Record<string, import("./use-active-orders").ActiveOrder> = {};
+  for (const o of active.orders) {
+    if (o.order_type !== "dine_in") continue;
+    const tid = o.table_id ?? tables.find((x) => x.number === o.tables?.number)?.id;
+    if (tid && !occupiedTables[tid]) occupiedTables[tid] = o;
+  }
+  /** Active orders column -> customer invoice for an order that is already saved. Returns an error message on failure. */
+  async function printActiveInvoice(s: ActiveOrder): Promise<string | null> {
+    const notes = s.item_notes ?? [];
+    const isDelivery = s.order_type === "delivery";
+    const snap: SaleSnapshot = {
+      restaurantName,
+      address: profile.address,
+      phone: profile.phone,
+      header: settings.receiptHeader,
+      footer: settings.receiptFooter,
+      paper: settings.paper,
+      cashier: s.employees?.name ?? "",
+      orderTypeLabel: TYPE_TAG[s.order_type] + (s.tables?.number ? ` - Table ${s.tables.number}` : ""),
+      customerName: s.customers?.name ?? "",
+      customerPhone: s.customers?.phone ?? "",
+      items: s.sale_items.map((i) => ({
+        name: i.name,
+        qty: i.quantity,
+        price: i.unit_price,
+        note: notes.find((n) => n.productId === i.product_id)?.note,
+      })),
+      orderNote: s.order_note ?? "",
+      deliveryAddress: isDelivery ? s.customers?.address ?? "" : "",
+      deliveryArea: isDelivery && s.area_id ? areas.find((a) => a.id === s.area_id)?.name ?? "" : "",
+      discount: Number(s.discount_amount) || 0,
+      subtotal: Number(s.subtotal) || 0,
+      delivery: Number(s.delivery_charge) || 0,
+      taxLabel: "Tax",
+      tax: Number(s.tax) || 0,
+      fee: Number(s.fbr_fee) || 0,
+      serviceCharge: Number(s.service_charge) || 0,
+      serviceLabel: "Service charge",
+      total: Number(s.total) || 0,
+      payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
+      template: settings.receiptTemplate,
+      fbr: settings.fbr,
+    };
+    try {
+      await printSale("invoice", snap, s.display_id ?? s.order_no);
+      return null;
+    } catch (e) {
+      return `Invoice for #${s.display_id ?? s.order_no} didn't print: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  const customerSection = (
+    <div className="space-y-4 min-w-0">
+                  <div>
+                    <label className={LABEL}>Customer</label>
+                    <div className="relative mt-2">
+                      <input
+                        value={custSearch}
+                        onChange={(e) => searchCustomers(e.target.value)}
+                        placeholder="Search by name or phone…"
+                        className={FIELD}
+                      />
+                      {custResults.length > 0 && (
+                        <div className="absolute inset-x-0 top-full z-10 mt-1 max-h-40 overflow-y-auto rounded-lg border border-line bg-surface shadow-xl">
+                          {custResults.map((c) => (
+                            <button
+                              key={c.id}
+                              onClick={() => selectCustomer(c)}
+                              className="w-full text-left px-3 py-2 text-sm hover:bg-hover border-b border-line last:border-b-0"
+                            >
+                              {c.name} <span className="text-ink-faint">· {c.phone}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {selectedCustomer && (
+                      <p className="mt-2 flex items-center justify-between text-xs text-ink-mid">
+                        <span>
+                          Saved customer: <span className="font-semibold text-ink-strong">{selectedCustomer.name}</span>. Changes you make below are saved to
+                          their record.
+                        </span>
+                        <button type="button" onClick={clearCustomer} className="ml-3 shrink-0 underline hover:text-ink-strong">
+                          Clear
+                        </button>
+                      </p>
+                    )}
+
+                    <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 [&>div]:min-w-0">
+                      <div>
+                        <label className={LABEL}>Name</label>
+                        <input
+                          value={custName}
+                          onChange={(e) => editCust(setCustName, e.target.value)}
+                          placeholder="Walk-in"
+                          className={`${FIELD} mt-1.5`}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL}>Phone (unique)</label>
+                        <input
+                          value={custPhone}
+                          onChange={(e) => editCust(setCustPhone, e.target.value)}
+                          inputMode="tel"
+                          placeholder="03xx-xxxxxxx"
+                          className={`${FIELD} mt-1.5`}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL}>Address</label>
+                        <input
+                          value={custAddress}
+                          onChange={(e) => setCustAddress(e.target.value)}
+                          placeholder="House / street"
+                          className={`${FIELD} mt-1.5`}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL}>Delivery area</label>
+                        {orderType !== "delivery" ? (
+                          <div className={`${FIELD} mt-1.5 flex items-center text-ink-mid`} title="Only for delivery orders">
+                            —
+                          </div>
+                        ) : (
+                          <SelectField value={areaId} onChange={(e) => onAreaChange(e.target.value)} className="mt-1.5">
+                            <option value="">Select delivery area…</option>
+                            {areas.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name} — Rs {a.delivery_fee}
+                              </option>
+                            ))}
+                          </SelectField>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className={LABEL}>Order instructions</label>
+                    <textarea
+                      value={orderNote}
+                      onChange={(e) => setOrderNote(e.target.value)}
+                      rows={3}
+                      maxLength={500}
+                      placeholder="Anything the kitchen or rider should know about this order…"
+                      className={`${FIELD} mt-1.5 resize-none`}
+                    />
+                  </div>
+                </div>
+  );
+  const paymentSection = (
+    <div className="space-y-4 min-w-0">
+                  <div className="rounded-xl border border-line bg-raised/40 p-4 space-y-2 text-sm">
+                    <div className="flex justify-between text-ink-mid">
+                      <span>Subtotal</span>
+                      <span>Rs {fmt(subtotal)}</span>
+                    </div>
+                    {discount > 0 && (
+                      <div className="flex justify-between text-basil-400">
+                        <span>Discount{discountMode === "percent" ? ` (${discountRaw}%)` : ""}</span>
+                        <span>- Rs {fmt(discount)}</span>
+                      </div>
+                    )}
+                    {delivery > 0 && (
+                      <div className="flex justify-between text-ink-mid">
+                        <span>Delivery</span>
+                        <span>Rs {fmt(delivery)}</span>
+                      </div>
+                    )}
+                    {serviceCharge > 0 && (
+                      <div className="flex justify-between text-ink-mid">
+                        <span>{serviceLabel}</span>
+                        <span>Rs {fmt(serviceCharge)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-ink-mid">
+                      <span>{taxLabel}</span>
+                      <span>Rs {fmt(tax)}</span>
+                    </div>
+                    {fee > 0 && (
+                      <div className="flex justify-between text-ink-mid">
+                        <span>FBR invoicing fee</span>
+                        <span>Rs {fmt(fee)}</span>
+                      </div>
+                    )}
+                    <div className="flex items-baseline justify-between border-t border-dashed border-line pt-2.5">
+                      <span className="font-mono text-base font-bold">Total due</span>
+                      <span className="font-mono text-xl font-bold">Rs {fmt(total)}</span>
+                    </div>
+                  </div>
+
+                  {settings.showDiscount && (
+                    <div>
+                      <label className={LABEL}>Discount</label>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="inline-flex shrink-0 overflow-hidden rounded-lg border border-line text-xs font-bold">
+                          {(["amount", "percent"] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setDiscountMode(m)}
+                              className={`px-3 py-2.5 ${discountMode === m ? "bg-chili-500 text-white" : "bg-raised text-ink-mid hover:bg-hover"}`}
+                            >
+                              {m === "amount" ? "Rs" : "%"}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          value={discountInput}
+                          placeholder="0"
+                          onChange={(e) => setDiscountInput(e.target.value)}
+                          className={`${FIELD_BASE} flex-1`}
+                        />
+                        {discountInput && (
+                          <button
+                            type="button"
+                            onClick={() => setDiscountInput("")}
+                            aria-label="Remove discount"
+                            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-faint hover:text-crimson-400"
+                          >
+                            <X size={15} />
+                          </button>
+                        )}
+                      </div>
+                      {discount > 0 && (
+                        <p className="mt-1.5 text-xs text-ink-faint">
+                          Takes Rs {fmt(discount)} ({discountPercent}%) off the items, before tax.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {!editSale && (
+                  <div>
+                    <label className={LABEL}>Payment</label>
+                    <div className="mt-2 space-y-2">
+                      {payRows.map((r) => (
+                        <div key={r.id} className="flex items-center gap-2">
+                          <SelectField
+                            value={r.method}
+                            onChange={(e) => updatePayRow(r.id, { method: e.target.value })}
+                            className="flex-1"
+                          >
+                            {paymentMethods.map((m) => (
+                              <option key={m}>{m}</option>
+                            ))}
+                          </SelectField>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            value={r.amount}
+                            placeholder="0"
+                            onChange={(e) => updatePayRow(r.id, { amount: e.target.value })}
+                            className={`${FIELD_BASE} w-28 shrink-0`}
+                          />
+                          {payRows.length > 1 && (
+                            <button
+                              onClick={() => removePayRow(r.id)}
+                              aria-label="Remove payment method"
+                              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-faint hover:text-crimson-400"
+                            >
+                              <X size={15} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={addPayRow}
+                        className="rounded-lg border border-line bg-raised hover:bg-hover px-3 py-2 text-xs font-bold"
+                      >
+                        + Add payment method
+                      </button>
+                      {remaining > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const last = payRows[payRows.length - 1];
+                            updatePayRow(last.id, { amount: String((Number(last.amount) || 0) + remaining) });
+                          }}
+                          className="rounded-lg px-2 py-2 text-xs font-semibold text-basil-400 hover:underline"
+                        >
+                          Fill remaining
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-3 flex items-center justify-between rounded-lg bg-raised/60 px-3 py-2.5 text-sm font-semibold">
+                      <span className="text-ink-mid">Received Rs {fmt(paid)}</span>
+                      {remaining > 0 ? (
+                        <span className="text-crimson-400">Remaining Rs {fmt(remaining)}</span>
+                      ) : remaining < 0 ? (
+                        <span className="text-basil-400">Return Rs {fmt(-remaining)}</span>
+                      ) : (
+                        <span className="text-basil-400">Paid in full</span>
+                      )}
+                    </div>
+                    {remaining > 0 && paid > 0 && (
+                      <p className="mt-1.5 text-xs text-turmeric-400">The rest is left as an unpaid balance (see Unpaid Orders).</p>
+                    )}
+                  </div>
+                  )}
+                </div>
+  );
+  const railEditPanel = editLoading ? <p className="mb-3 rounded-lg border border-line bg-raised px-3 py-2 text-xs text-ink-mid">Loading order…</p> : null;
+  const railCartLines = (
+      cart.length === 0 ? (
+            <p className="py-4 text-sm text-ink-faint">Tap a product to start an order.</p>
+          ) : (
+            cart.map((l) => (
+              <div key={l.productId} className="flex items-center gap-2 border-b border-line-soft py-3 last:border-b-0">
+                <button type="button" onClick={() => openNote(l.productId)} className="min-w-0 flex-1 text-left" title="Tap to add a note">
+                  <div className="text-sm font-semibold leading-snug">{l.name}</div>
+                  <div className="font-mono text-[11px] text-ink-faint">Rs {fmt(l.price)} each</div>
+                  {l.note ? (
+                    <div className="mt-0.5 text-[11px] italic leading-snug text-turmeric-400">{l.note}</div>
+                  ) : (
+                    <div className="mt-0.5 text-[11px] text-ink-faint/70">+ add note</div>
+                  )}
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => changeQty(l.productId, -1)}
+                    aria-label={`Decrease ${l.name}`}
+                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
+                  >
+                    <Minus size={12} />
+                  </button>
+                  <QtyInput value={l.qty} onChange={(n) => setQty(l.productId, n)} label={l.name} />
+                  <button
+                    onClick={() => changeQty(l.productId, 1)}
+                    aria-label={`Increase ${l.name}`}
+                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+                <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(lineAmount(l.price, l.qty))}</div>
+              </div>
+            ))
+          )
+    );
+  const railAside = (
+    <aside
+      className={`flex flex-col border border-line bg-surface transition-[transform,visibility] duration-300
+        fixed inset-x-0 bottom-0 z-40 max-h-[88dvh] rounded-t-2xl shadow-2xl
+        md:relative md:z-auto md:m-0 md:max-h-none md:w-[var(--side-w)] md:shrink-0 md:translate-y-0 md:rounded-none md:border-y-0 md:border-r-0 md:shadow-none md:visible
+        ${sheetOpen ? "translate-y-0 max-md:visible" : "translate-y-full max-md:invisible max-md:[transition-delay:0s,.3s]"}`}
+      style={{ ["--side-w" as string]: `${sideWidth}px` }}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Drag to resize the order panel"
+        title="Drag to resize (double-click to reset)"
+        className={`absolute inset-y-0 -left-1.5 z-10 hidden w-3 cursor-col-resize touch-none md:block ${resizing ? "bg-chili-500/30" : "hover:bg-chili-500/20"}`}
+        onDoubleClick={() => {
+          setSideWidth(370);
+          localStorage.setItem("rp_pos_side_w", "370");
+        }}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setResizing(true);
+        }}
+        onPointerMove={(e) => {
+          if (resizing) setSideWidth(clampSide(window.innerWidth - e.clientX));
+        }}
+        onPointerUp={(e) => {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+          setResizing(false);
+          localStorage.setItem("rp_pos_side_w", String(clampSide(window.innerWidth - e.clientX)));
+        }}
+      >
+        <span className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-line" />
+      </div>
+
+      <div className="rp-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <div className="grid flex-1 grid-cols-3 gap-2">
+            {ORDER_TYPES.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => selectOrderType(t.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2.5 text-xs font-semibold transition-colors ${
+                  orderType === t.id
+                    ? "bg-chili-500/15 border-chili-500 text-chili-400"
+                    : "bg-raised border-line text-ink-mid hover:border-chili-500/60"
+                }`}
+              >
+                <span className="text-base leading-none">{t.icon}</span>
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setSheetOpen(false)}
+            aria-label="Close order"
+            className="md:hidden grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-raised text-ink-mid"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {railEditPanel}
+
+        <details
+          key={orderType === "delivery" ? "d" : "n"}
+          open={orderType === "delivery"}
+          className="mb-3 rounded-xl border border-line bg-raised/30 p-3"
+        >
+          <summary className="cursor-pointer text-sm font-semibold">
+            Customer{" "}
+            <span className="font-normal text-ink-faint">
+              {selectedCustomer
+                ? `· ${selectedCustomer.name}`
+                : custName.trim() || custPhone.trim()
+                  ? `· ${custName.trim() || custPhone.trim()}`
+                  : orderType === "delivery"
+                    ? "· address and area needed"
+                    : "(optional)"}
+            </span>
+          </summary>
+          <div className="mt-3">{customerSection}</div>
+        </details>
+
+        <div className="mb-4">
+          {railCartLines}
+        </div>
+
+        {paymentSection}
+      </div>
+
+      <div className="shrink-0 border-t border-line p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {error && <p className="mb-2 text-xs text-crimson-400">{error}</p>}
+        {editSale ? (
+          <div className="flex gap-2">
+            <button
+              onClick={leaveEdit}
+              disabled={submitting}
+              className="rounded-xl border border-line bg-raised hover:bg-hover px-3 py-3 text-sm font-semibold disabled:opacity-40"
+            >
+              Close
+            </button>
+            {canCancel && (
+              <button
+                onClick={() => {
+                  setCancelError("");
+                  setCancelOpen(true);
+                }}
+                disabled={submitting}
+                className="rounded-xl border border-crimson-500/60 bg-crimson-500/10 px-3 py-3 text-sm font-semibold text-crimson-400 hover:bg-crimson-500/20 disabled:opacity-40"
+              >
+                Cancel order
+              </button>
+            )}
+            <button
+              onClick={saveEdit}
+              disabled={cart.length === 0 || submitting}
+              className="flex-1 rounded-xl bg-basil-500 hover:bg-basil-600 disabled:opacity-40 text-white font-semibold py-3"
+            >
+              {submitting ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={clearTicket}
+              disabled={cart.length === 0 || submitting}
+              className="rounded-xl border border-line bg-raised hover:bg-hover px-3 py-3 text-sm font-semibold disabled:opacity-40"
+            >
+              Clear
+            </button>
+            {settings.showKitchenPrint && (
+              <button
+                onClick={() => completeSale("kitchen")}
+                disabled={cart.length === 0 || submitting}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-raised hover:bg-hover px-3 py-3 text-sm font-bold disabled:opacity-40"
+              >
+                {pendingAction === "kitchen" ? <Spinner size={14} /> : <span aria-hidden>🧑‍🍳</span>}
+                Kitchen
+              </button>
+            )}
+            {settings.showPrintInvoice && (
+              <button
+                onClick={() => completeSale("invoice")}
+                disabled={cart.length === 0 || submitting}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-raised hover:bg-hover px-3 py-3 text-sm font-bold disabled:opacity-40"
+              >
+                {pendingAction === "invoice" ? <Spinner size={14} /> : <span aria-hidden>🧾</span>}
+                Invoice
+              </button>
+            )}
+            <button
+              onClick={() => completeSale("save")}
+              disabled={cart.length === 0 || submitting}
+              className="inline-flex min-w-[8rem] flex-1 items-center justify-center gap-1.5 rounded-xl bg-basil-500 hover:bg-basil-600 py-3 text-sm font-bold text-white disabled:opacity-40"
+            >
+              {pendingAction === "save" && <Spinner size={14} />}
+              Charge &amp; save
+            </button>
+          </div>
+        )}
+      </div>
+      <LoadingOverlay show={submitting} />
+    </aside>
+  );
+
   return (
     <main
       className={`${
@@ -792,6 +1395,37 @@ export function PosClient({
       } bg-canvas text-ink-strong flex flex-col md:flex-row overflow-hidden`}
     >
       <style>{POS_CSS}</style>
+      {/* ================= LEFT: active orders (rail layout, md and up) ================= */}
+      {isRail && (
+        <div className="relative hidden h-full shrink-0 md:flex" style={{ width: railWidth }}>
+          <ActiveOrdersRail orders={active.orders} loaded={active.loaded} error={active.error} onOpen={loadSaleForEdit} onDone={active.markDone} onPrintInvoice={settings.showPrintInvoice ? printActiveInvoice : undefined} />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Drag to resize the active orders column"
+            title="Drag to resize (double-click to reset)"
+            className={`absolute inset-y-0 -right-1.5 z-10 w-3 cursor-col-resize touch-none ${railResizing ? "bg-chili-500/30" : "hover:bg-chili-500/20"}`}
+            onDoubleClick={() => {
+              setRailWidth(320);
+              localStorage.setItem("rp_pos_rail_w", "320");
+            }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setRailResizing(true);
+            }}
+            onPointerMove={(e) => {
+              if (railResizing) setRailWidth(clampRail(e.clientX - (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().left));
+            }}
+            onPointerUp={(e) => {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+              setRailResizing(false);
+              localStorage.setItem("rp_pos_rail_w", String(clampRail(e.clientX - (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().left)));
+            }}
+          >
+            <span className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-line" />
+          </div>
+        </div>
+      )}
       {/* ================= LEFT: menu ================= */}
       <div className="rp-scroll flex-1 min-w-0 min-h-0 overflow-y-auto p-3 sm:p-5 pb-24 md:pb-5">
         {/* top bar (standalone/desktop-app mode only — inside the shell the header provides this) */}
@@ -847,10 +1481,10 @@ export function PosClient({
         )}
 
         {/* held tickets */}
-        {held.length > 0 && (
+        {!isRail && held.length > 0 && (
           <div className="mb-4 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
             {held.map((t) => {
-              const count = t.cart.reduce((s, l) => s + l.qty, 0);
+              const count = round2(t.cart.reduce((s, l) => s + l.qty, 0));
               return (
                 <div key={t.id} className="relative shrink-0">
                   <button
@@ -879,6 +1513,9 @@ export function PosClient({
           </div>
         )}
 
+        {isRail && orderType === "dine_in" && (
+          <TableStrip tables={tables} tableId={tableId} occupied={occupiedTables} onPick={setTableId} onOpenOrder={loadSaleForEdit} />
+        )}
         {/* search */}
         <div className="relative mb-3">
           <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-faint" />
@@ -1044,6 +1681,7 @@ export function PosClient({
       {sheetOpen && <div className="md:hidden fixed inset-0 z-30 bg-black/50" onClick={() => setSheetOpen(false)} />}
 
       {/* ================= RIGHT: current order (side panel on md+, bottom sheet on mobile) ================= */}
+      {!isRail && (
       <aside
         className={`flex flex-col border border-line bg-surface p-4 sm:p-5 transition-[transform,visibility] duration-300
           fixed inset-x-0 bottom-0 z-40 max-h-[88dvh] rounded-t-2xl shadow-2xl
@@ -1169,7 +1807,7 @@ export function PosClient({
                   >
                     <Minus size={12} />
                   </button>
-                  <span className="w-5 text-center text-sm font-semibold">{l.qty}</span>
+                  <QtyInput value={l.qty} onChange={(n) => setQty(l.productId, n)} label={l.name} />
                   <button
                     onClick={() => changeQty(l.productId, 1)}
                     aria-label={`Increase ${l.name}`}
@@ -1178,7 +1816,7 @@ export function PosClient({
                     <Plus size={12} />
                   </button>
                 </div>
-                <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(l.price * l.qty)}</div>
+                <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(lineAmount(l.price, l.qty))}</div>
               </div>
             ))
           )}
@@ -1263,6 +1901,8 @@ export function PosClient({
         </div>
         )}
       </aside>
+      )}
+      {isRail && railAside}
 
       {/* ================= item note popup ================= */}
       {noteFor && (
@@ -1328,7 +1968,7 @@ export function PosClient({
       )}
 
       {/* ================= checkout modal ================= */}
-      {checkoutOpen && (
+      {checkoutOpen && !isRail && (
         <div
           className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm sm:p-4"
           onMouseDown={(e) => {
@@ -1358,261 +1998,8 @@ export function PosClient({
 
             <div className="rp-scroll flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
               <div className="grid gap-6 md:grid-cols-2">
-                {/* ---------- left: customer + instructions ---------- */}
-                <div className="space-y-4 min-w-0">
-                  <div>
-                    <label className={LABEL}>Customer</label>
-                    <div className="relative mt-2">
-                      <input
-                        value={custSearch}
-                        onChange={(e) => searchCustomers(e.target.value)}
-                        placeholder="Search by name or phone…"
-                        className={FIELD}
-                      />
-                      {custResults.length > 0 && (
-                        <div className="absolute inset-x-0 top-full z-10 mt-1 max-h-40 overflow-y-auto rounded-lg border border-line bg-surface shadow-xl">
-                          {custResults.map((c) => (
-                            <button
-                              key={c.id}
-                              onClick={() => selectCustomer(c)}
-                              className="w-full text-left px-3 py-2 text-sm hover:bg-hover border-b border-line last:border-b-0"
-                            >
-                              {c.name} <span className="text-ink-faint">· {c.phone}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    {selectedCustomer && (
-                      <p className="mt-2 flex items-center justify-between text-xs text-ink-mid">
-                        <span>
-                          Saved customer: <span className="font-semibold text-ink-strong">{selectedCustomer.name}</span>. Changes you make below are saved to
-                          their record.
-                        </span>
-                        <button type="button" onClick={clearCustomer} className="ml-3 shrink-0 underline hover:text-ink-strong">
-                          Clear
-                        </button>
-                      </p>
-                    )}
-
-                    <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 [&>div]:min-w-0">
-                      <div>
-                        <label className={LABEL}>Name</label>
-                        <input
-                          value={custName}
-                          onChange={(e) => editCust(setCustName, e.target.value)}
-                          placeholder="Walk-in"
-                          className={`${FIELD} mt-1.5`}
-                        />
-                      </div>
-                      <div>
-                        <label className={LABEL}>Phone (unique)</label>
-                        <input
-                          value={custPhone}
-                          onChange={(e) => editCust(setCustPhone, e.target.value)}
-                          inputMode="tel"
-                          placeholder="03xx-xxxxxxx"
-                          className={`${FIELD} mt-1.5`}
-                        />
-                      </div>
-                      <div>
-                        <label className={LABEL}>Address</label>
-                        <input
-                          value={custAddress}
-                          onChange={(e) => setCustAddress(e.target.value)}
-                          placeholder="House / street"
-                          className={`${FIELD} mt-1.5`}
-                        />
-                      </div>
-                      <div>
-                        <label className={LABEL}>Delivery area</label>
-                        {orderType !== "delivery" ? (
-                          <div className={`${FIELD} mt-1.5 flex items-center text-ink-mid`} title="Only for delivery orders">
-                            —
-                          </div>
-                        ) : (
-                          <SelectField value={areaId} onChange={(e) => onAreaChange(e.target.value)} className="mt-1.5">
-                            <option value="">Select delivery area…</option>
-                            {areas.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name} — Rs {a.delivery_fee}
-                              </option>
-                            ))}
-                          </SelectField>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className={LABEL}>Order instructions</label>
-                    <textarea
-                      value={orderNote}
-                      onChange={(e) => setOrderNote(e.target.value)}
-                      rows={3}
-                      maxLength={500}
-                      placeholder="Anything the kitchen or rider should know about this order…"
-                      className={`${FIELD} mt-1.5 resize-none`}
-                    />
-                  </div>
-                </div>
-
-                {/* ---------- right: totals, discount, payment ---------- */}
-                <div className="space-y-4 min-w-0">
-                  <div className="rounded-xl border border-line bg-raised/40 p-4 space-y-2 text-sm">
-                    <div className="flex justify-between text-ink-mid">
-                      <span>Subtotal</span>
-                      <span>Rs {fmt(subtotal)}</span>
-                    </div>
-                    {discount > 0 && (
-                      <div className="flex justify-between text-basil-400">
-                        <span>Discount{discountMode === "percent" ? ` (${discountRaw}%)` : ""}</span>
-                        <span>- Rs {fmt(discount)}</span>
-                      </div>
-                    )}
-                    {delivery > 0 && (
-                      <div className="flex justify-between text-ink-mid">
-                        <span>Delivery</span>
-                        <span>Rs {fmt(delivery)}</span>
-                      </div>
-                    )}
-                    {serviceCharge > 0 && (
-                      <div className="flex justify-between text-ink-mid">
-                        <span>{serviceLabel}</span>
-                        <span>Rs {fmt(serviceCharge)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-ink-mid">
-                      <span>{taxLabel}</span>
-                      <span>Rs {fmt(tax)}</span>
-                    </div>
-                    {fee > 0 && (
-                      <div className="flex justify-between text-ink-mid">
-                        <span>FBR invoicing fee</span>
-                        <span>Rs {fmt(fee)}</span>
-                      </div>
-                    )}
-                    <div className="flex items-baseline justify-between border-t border-dashed border-line pt-2.5">
-                      <span className="font-mono text-base font-bold">Total due</span>
-                      <span className="font-mono text-xl font-bold">Rs {fmt(total)}</span>
-                    </div>
-                  </div>
-
-                  {settings.showDiscount && (
-                    <div>
-                      <label className={LABEL}>Discount</label>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <div className="inline-flex shrink-0 overflow-hidden rounded-lg border border-line text-xs font-bold">
-                          {(["amount", "percent"] as const).map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => setDiscountMode(m)}
-                              className={`px-3 py-2.5 ${discountMode === m ? "bg-chili-500 text-white" : "bg-raised text-ink-mid hover:bg-hover"}`}
-                            >
-                              {m === "amount" ? "Rs" : "%"}
-                            </button>
-                          ))}
-                        </div>
-                        <input
-                          type="number"
-                          inputMode="decimal"
-                          min={0}
-                          value={discountInput}
-                          placeholder="0"
-                          onChange={(e) => setDiscountInput(e.target.value)}
-                          className={`${FIELD_BASE} flex-1`}
-                        />
-                        {discountInput && (
-                          <button
-                            type="button"
-                            onClick={() => setDiscountInput("")}
-                            aria-label="Remove discount"
-                            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-faint hover:text-crimson-400"
-                          >
-                            <X size={15} />
-                          </button>
-                        )}
-                      </div>
-                      {discount > 0 && (
-                        <p className="mt-1.5 text-xs text-ink-faint">
-                          Takes Rs {fmt(discount)} ({discountPercent}%) off the items, before tax.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className={LABEL}>Payment</label>
-                    <div className="mt-2 space-y-2">
-                      {payRows.map((r) => (
-                        <div key={r.id} className="flex items-center gap-2">
-                          <SelectField
-                            value={r.method}
-                            onChange={(e) => updatePayRow(r.id, { method: e.target.value })}
-                            className="flex-1"
-                          >
-                            {paymentMethods.map((m) => (
-                              <option key={m}>{m}</option>
-                            ))}
-                          </SelectField>
-                          <input
-                            type="number"
-                            inputMode="decimal"
-                            min={0}
-                            value={r.amount}
-                            placeholder="0"
-                            onChange={(e) => updatePayRow(r.id, { amount: e.target.value })}
-                            className={`${FIELD_BASE} w-28 shrink-0`}
-                          />
-                          {payRows.length > 1 && (
-                            <button
-                              onClick={() => removePayRow(r.id)}
-                              aria-label="Remove payment method"
-                              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-faint hover:text-crimson-400"
-                            >
-                              <X size={15} />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="mt-2.5 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={addPayRow}
-                        className="rounded-lg border border-line bg-raised hover:bg-hover px-3 py-2 text-xs font-bold"
-                      >
-                        + Add payment method
-                      </button>
-                      {remaining > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const last = payRows[payRows.length - 1];
-                            updatePayRow(last.id, { amount: String((Number(last.amount) || 0) + remaining) });
-                          }}
-                          className="rounded-lg px-2 py-2 text-xs font-semibold text-basil-400 hover:underline"
-                        >
-                          Fill remaining
-                        </button>
-                      )}
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-lg bg-raised/60 px-3 py-2.5 text-sm font-semibold">
-                      <span className="text-ink-mid">Received Rs {fmt(paid)}</span>
-                      {remaining > 0 ? (
-                        <span className="text-crimson-400">Remaining Rs {fmt(remaining)}</span>
-                      ) : remaining < 0 ? (
-                        <span className="text-basil-400">Return Rs {fmt(-remaining)}</span>
-                      ) : (
-                        <span className="text-basil-400">Paid in full</span>
-                      )}
-                    </div>
-                    {remaining > 0 && paid > 0 && (
-                      <p className="mt-1.5 text-xs text-turmeric-400">The rest is left as an unpaid balance (see Unpaid Orders).</p>
-                    )}
-                  </div>
-                </div>
+                {customerSection}
+                {paymentSection}
               </div>
 
               {error && <p className="mt-4 text-crimson-400 text-sm">{error}</p>}
@@ -1651,6 +2038,17 @@ export function PosClient({
             <LoadingOverlay show={submitting} />
           </div>
         </div>
+      )}
+      {isRail && (
+        <CancelOrderDialog
+          open={cancelOpen && !!editSale}
+          orderLabel={editSale ? `#${editSale.label}` : ""}
+          stage={stageOf(editSale?.kitchen)}
+          busy={cancelBusy}
+          error={cancelError}
+          onClose={() => setCancelOpen(false)}
+          onConfirm={confirmCancelOrder}
+        />
       )}
       <SessionHeartbeat />
       <NewOrderAlert />

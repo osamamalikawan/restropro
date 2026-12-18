@@ -8,7 +8,7 @@ import { PosClient } from './pos-client';
 function DesktopPos() {
   const ctx = useDesktopCtx();
   if (!ctx) return null;
-  return <PosClient withShell restaurantId={ctx.restaurantId} restaurantName={ctx.restaurantName} cashierName={ctx.employeeName} />;
+  return <PosClient withShell restaurantId={ctx.restaurantId} restaurantName={ctx.restaurantName} cashierName={ctx.employeeName} canCancel={ctx.isAdminOrManager} />;
 }
 
 export default function PosPage() {

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/lib/posData";
+import { getPosLayout, setPosLayout, type PosLayout } from "@/lib/pos-layout";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 import { ReorderableList } from "@/components/ui/reorderable-list";
 import { RECEIPT_TEMPLATES, DUMMY_SALE, type ReceiptTemplateId } from "@/components/receipt/templates";
@@ -550,6 +551,7 @@ export function SettingsClient({
             <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
             <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
             <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
+            <PosLayoutPicker />
             <ToggleRow label="Show item & category names in Urdu" on={s.urdu_enabled === true} onChange={(v) => set("urdu_enabled", v)} noMargin />
             <p className="mt-1.5 text-xs text-ink-faint">
               When on, the POS, kitchen slip and invoice use each item's Urdu name, and the POS category tabs use each category's Urdu name (add them under Menu or Products). Anything without an Urdu name keeps its English name.
@@ -830,6 +832,39 @@ function Switch({ on, onChange, title }: { on: boolean; onChange: (v: boolean) =
     >
       <span className="w-5 h-5 rounded-full bg-white shadow" />
     </button>
+  );
+}
+
+/** POS screen for this device. Saved on this device straight away (no Save button needed). */
+function PosLayoutPicker() {
+  const [v, setV] = useState<PosLayout>("classic");
+  useEffect(() => setV(getPosLayout()), []);
+  const options: { id: PosLayout; label: string; hint: string }[] = [
+    { id: "classic", label: "Classic", hint: "Menu and order panel, checkout in a popup" },
+    { id: "rail", label: "Orders rail", hint: "Active orders with timers on the left, checkout inside the order panel" },
+  ];
+  return (
+    <div className="mb-3.5">
+      <span className="text-sm text-ink-mid">POS layout on this device</span>
+      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => {
+              setV(o.id);
+              setPosLayout(o.id);
+            }}
+            className={`rounded-xl border p-3 text-left transition-colors ${
+              v === o.id ? "border-chili-500 bg-chili-500/10" : "border-line bg-raised hover:border-chili-500/60"
+            }`}
+          >
+            <span className="block text-sm font-semibold">{o.label}</span>
+            <span className="block text-xs text-ink-faint">{o.hint}</span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

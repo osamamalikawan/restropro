@@ -354,7 +354,13 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       body: JSON.stringify({ saleId: s.id, note }),
     });
     if (!res.ok) {
-      setCancelError((await res.json().catch(() => ({}))).error || "Couldn't cancel the order");
+      const d = await res.json().catch(() => ({}));
+      if (d.code === "note_required") {
+        setCancelling({ ...s, kitchen_status: "Completed" }); // moved to Completed meanwhile: now ask for the reason
+        setCancelError("This order is Completed, so a reason is required to cancel it. Add one below.");
+      } else {
+        setCancelError(d.error || "Couldn't cancel the order");
+      }
       setBusyId(null);
       return;
     }

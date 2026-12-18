@@ -26,6 +26,7 @@ export default async function PosPage() {
         restaurantId={ctx.restaurant.id}
         restaurantName={ctx.restaurant.name}
         cashierName={ctx.employee.name}
+        canCancel={ctx.employee.role === "admin" || ctx.employee.role === "manager"}
       />
     </DashboardShell>
   );

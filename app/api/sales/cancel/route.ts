@@ -29,7 +29,10 @@ export async function POST(req: Request) {
   const stage = sale.kitchen_status === "Completed" ? "completed" : sale.kitchen_status === "Preparing" ? "preparing" : "active";
   const reason = typeof note === "string" ? note.trim().slice(0, 300) : "";
   if (stage === "completed" && reason.length < 3) {
-    return NextResponse.json({ error: "A note is required to cancel a completed order - say why it is being cancelled" }, { status: 400 });
+    return NextResponse.json(
+      { error: "A note is required to cancel a completed order - say why it is being cancelled", code: "note_required" },
+      { status: 400 }
+    );
   }
 
   // A Completed order was already made and served: cancel it but do NOT put its ingredients back in stock.
