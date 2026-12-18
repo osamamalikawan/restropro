@@ -1,6 +1,6 @@
-import { redirect } from "next/navigation";
+'use client';
+import { RedirectTo } from "@/components/redirect-to";
 
-/** Moved: this is now a tab of another page. Old links and bookmarks land there. */
 export default function RestockPage() {
-  redirect("/inventory?tab=restock");
+  return <RedirectTo href="/inventory?tab=restock" />;
 }

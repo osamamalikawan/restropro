@@ -1,6 +1,6 @@
-import { redirect } from "next/navigation";
+'use client';
+import { RedirectTo } from "@/components/redirect-to";
 
-/** Moved: this is now a tab of another page. Old links and bookmarks land there. */
 export default function AttendancePage() {
-  redirect("/employees?tab=attendance");
+  return <RedirectTo href="/employees?tab=attendance" />;
 }

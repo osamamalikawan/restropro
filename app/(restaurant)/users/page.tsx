@@ -1,14 +1,11 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
-import { hasModuleAccess } from "@/lib/permissions";
+'use client';
 import { UsersClient } from "./users-client";
+import { DesktopGuard } from "@/components/desktop-guard";
 
-export default async function UsersPage() {
-  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
-  const session = await verifyStaffSessionToken(token);
-  if (!session) redirect("/login");
-  if (!(await hasModuleAccess(session.restaurantId, session.role, "employees"))) redirect("/dashboard");
-
-  return <UsersClient canManage={session.role === "admin" || session.role === "manager"} />;
+export default function UsersPage() {
+  return (
+    <DesktopGuard module="employees">{(c) => (
+      <UsersClient canManage={c.isAdminOrManager} />
+    )}</DesktopGuard>
+  );
 }
