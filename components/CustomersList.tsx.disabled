@@ -1,0 +1,601 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { withArea } from "@/lib/cust";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { rs } from "@/lib/format";
+import { telLink } from "@/lib/phone";
+import { canAddCustomer } from "@/lib/permissions";
+import { useMe } from "./Me";
+import Toast from "./Toast";
+import BulkGroupModal from "./BulkGroupModal";
+import { printTable } from "@/lib/print-list";
+import Sheet from "./Sheet";
+import FilterSelect from "./FilterSelect";
+import MergeCustomersModal from "./MergeCustomersModal";
+import { ListSkeleton, LoadingBar, Spinner } from "./Loading";
+
+type Customer = {
+  id: string; code: string; ora_ccode: number | null; name: string; name_ur: string | null; owner: string | null; phone: string | null; phone2?: string | null; is_supplier?: boolean; credit_limit: number; balance: number; last_remark: string | null; groups?: { id: string; name: string }[];
+  last_payment_date: string | null; last_payment_amount: number | null; last_order_date: string | null; last_visit_date: string | null; overdue: number | null; overdue_days?: number | null; type?: { id: string; name: string } | null;
+  area: { id: string; name: string; city: { name: string } | null } | null;
+  route: { id: string; name: string; visit_days: string[]; salesman: { id: string; name: string } | null } | null;
+};
+type Route = { id: string; name: string; salesman: { name: string } | null };
+type City = { id: string; name: string; areas: { id: string; name: string }[] };
+const PAGE = 50;
+
+const fd = (d?: string | null) => (d ? new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "2-digit" }) : "—");
+/** Columns the printed customer list can have, in print order. */
+const PRINT_ORDER = ["code", "customer", "area", "route", "visit", "payment", "order", "balance", "overdue", "days"] as const;
+type PrintCol = (typeof PRINT_ORDER)[number];
+const PRINT_COLS: Record<PrintCol, { label: string; right?: boolean; cell: (c: Customer) => string }> = {
+  code: { label: "Code", cell: (c) => esc(c.code) + (c.ora_ccode != null ? "<br><small>" + c.ora_ccode + "</small>" : "") },
+  customer: { label: "Customer", cell: (c) => "<b>" + esc(withArea(c.name, c.area?.name)) + "</b><br><small>" + esc([c.owner, c.phone].filter(Boolean).join(" · ")) + "</small>" },
+  area: { label: "Area", cell: (c) => esc([c.area?.name, c.area?.city?.name].filter(Boolean).join(", ") || "—") },
+  route: { label: "Route", cell: (c) => esc(c.route?.name ?? "—") },
+  visit: { label: "Last visit", cell: (c) => fd(c.last_visit_date) },
+  payment: { label: "Last payment", cell: (c) => fd(c.last_payment_date) + (c.last_payment_amount != null ? "<br><small>" + esc(rs(c.last_payment_amount)) + "</small>" : "") },
+  order: { label: "Last order", cell: (c) => fd(c.last_order_date) },
+  balance: { label: "Balance", right: true, cell: (c) => (c.balance ? esc(rs(c.balance)) : "—") },
+  overdue: { label: "Overdue", right: true, cell: (c) => esc(rs(c.overdue ?? 0)) },
+  days: { label: "Overdue days", right: true, cell: (c) => (c.overdue_days != null ? c.overdue_days + (c.overdue_days === 1 ? " day" : " days") : "—") },
+};
+const esc = (x: unknown) => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+
+const ARCHIVED = "__archived";
+export default function CustomersList() {
+  const { can, user } = useMe();
+  const router = useRouter();
+  const [q, setQ] = useState("");
+  const [route, setRoute] = useState("");
+  const [area, setArea] = useState("");
+  const [group, setGroup] = useState("");
+  const [type, setType] = useState("");
+  const [kind, setKind] = useState("");   // "" = every customer, C = customers only, S = also suppliers
+  const [types, setTypes] = useState<{ id: string; name: string; customers: number }[]>([]);
+  const [overdue, setOverdue] = useState(false);
+  const [overMin, setOverMin] = useState("");
+  const [balMin, setBalMin] = useState("");
+  const [balMax, setBalMax] = useState("");
+  const [groups, setGroups] = useState<{ id: string; name: string; customers: number }[]>([]);
+  const [routes, setRoutes] = useState<Route[]>([]);
+  const [cities, setCities] = useState<City[]>([]);
+  const [items, setItems] = useState<Customer[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const [movingArea, setMovingArea] = useState(false);
+  const [movingCity, setMovingCity] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [bills, setBills] = useState<{ id: string; name: string } | null>(null);   // the customer whose unpaid invoices are open
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (window.matchMedia("(pointer: fine)").matches) searchRef.current?.focus(); }, []);   // the page opens with the cursor in the search box (not on a phone, where it would pop the keyboard up)
+  // the selection row sticks under the top menu; the table heading sticks right under it (its real height, so they never overlap)
+  const barBox = useRef<HTMLDivElement>(null);
+  const [barH, setBarH] = useState(0);
+  useEffect(() => {
+    const el = barBox.current;
+    if (!el) { setBarH(0); return; }
+    const ro = new ResizeObserver(() => setBarH(Math.ceil(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sel.size > 0]);
+  const [grouping, setGrouping] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [pickCols, setPickCols] = useState(false);   // the "which columns to print" window
+  const [toast, setToast] = useState("");
+  const req = useRef(0);
+  const sentinel = useRef<HTMLDivElement>(null);
+  // keyboard in the search box: Up / Down move through the results, Enter opens the highlighted customer
+  const [active, setActive] = useState(0);
+  const [kbd, setKbd] = useState(false);
+  const [settled, setSettled] = useState(true);   // false while the typed text has no answer yet
+  const [enterPending, setEnterPending] = useState(false);
+  const fromKey = useRef(false);
+
+  const loadGroups = useCallback(() => {
+    fetch("/api/customer-groups").then((r) => r.json()).then((j) => setGroups(j.groups ?? [])).catch(() => {});
+  }, []);
+  useEffect(() => {
+    fetch("/api/routes").then((r) => r.json()).then((j) => setRoutes(j.routes ?? [])).catch(() => {});
+    fetch("/api/geo").then((r) => r.json()).then((j) => setCities(j.cities ?? [])).catch(() => {});
+    fetch("/api/customer-types").then((r) => r.json()).then((j) => setTypes(j.types ?? [])).catch(() => {});
+    loadGroups();
+  }, [loadGroups]);
+
+  const params = useCallback((offset: number, limit: number) => {
+    const p = new URLSearchParams({ q, offset: String(offset), limit: String(limit) });
+    if (route) p.set("route", route);
+    if (area) p.set("area", area);
+    if (group === ARCHIVED) p.set("status", "archived");   // the "Archived" choice at the bottom of the groups list: only archived customers
+    else if (group) p.set("group", group);
+    if (kind) p.set("kind", kind);   // a customer who is also a supplier is a customer too (tagged S)
+    if (type) p.set("type", type);
+    if (overdue) p.set("overdue", "1");
+    if (overdue && overMin.trim()) p.set("overdue_min", overMin.trim());
+    if (balMin.trim()) p.set("bal_min", balMin.trim());
+    if (balMax.trim()) p.set("bal_max", balMax.trim());
+    return p;
+  }, [q, route, area, group, type, kind, overdue, overMin, balMin, balMax]);
+
+  const load = useCallback(async (offset: number) => {
+    const id = ++req.current;
+    setLoading(true); setError("");
+    try {
+      const r = await fetch("/api/customers/browse?" + params(offset, PAGE));
+      const j = await r.json();
+      if (id !== req.current) return;
+      if (!r.ok) throw new Error(j.error || "Could not load customers");
+      setItems((prev) => (offset ? [...prev, ...j.items] : j.items));
+      setTotal(j.total);
+    } catch (e) {
+      if (id === req.current) setError((e as Error).message);
+    } finally {
+      if (id === req.current) { setLoading(false); if (!offset) { setActive(0); setSettled(true); } }
+    }
+  }, [params]);
+
+  useEffect(() => {
+    const t = setTimeout(() => { setSel(new Set()); load(0); }, 250);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  // load the next page when the end of the list scrolls into view
+  const more = useRef<() => void>(() => {});
+  more.current = () => { if (!loading && !error && items.length && items.length < total) load(items.length); };
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) more.current(); }, { rootMargin: "400px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  // a short list may still fit on screen after a page loads: keep going until the sentinel is pushed out of view
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || loading) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < window.innerHeight + 400) more.current();
+  }, [items, loading]);
+
+  const toggle = (id: string) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const canGroup = can("customers.edit");
+  const canMove = can("routes.manage");
+  const canSelect = true;   // printing works on the selection too, so everybody can select
+  const allOn = items.length > 0 && items.every((c) => sel.has(c.id));
+  const [selectingAll, setSelectingAll] = useState(false);
+  /** Select every customer that matches the filters, not only the ones loaded so far. */
+  async function toggleAll() {
+    if (allOn) return setSel(new Set());
+    if (items.length >= total) return setSel(new Set(items.map((c) => c.id)));
+    setSelectingAll(true);
+    try {
+      const r = await fetch("/api/customers/browse?" + params(0, 1) + "&ids=1");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) setToast(j.error || "Could not select all customers");
+      else setSel(new Set<string>(j.ids));
+    } finally { setSelectingAll(false); }
+  }
+
+  const place = (c: Customer) => [c.area?.name, c.area?.city?.name].filter(Boolean).join(", ");
+  const open = (id: string) => router.push("/customers/" + id);
+  const openActive = () => { const c = items[Math.min(active, items.length - 1)]; if (c) open(c.id); };
+  useEffect(() => { if (enterPending && settled && !loading) { setEnterPending(false); openActive(); } });
+  // only a key press scrolls the table (loading more rows must not pull the page back to the highlighted row)
+  useEffect(() => { if (!fromKey.current) return; fromKey.current = false; document.getElementById("cust-row-" + active)?.scrollIntoView({ block: "nearest" }); }, [active]);
+  function searchKeys(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!items.length) return;
+      const next = e.key === "ArrowDown" ? Math.min(active + 1, items.length - 1) : Math.max(active - 1, 0);
+      fromKey.current = true; setActive(next);
+      if (e.key === "ArrowDown" && next >= items.length - 4) more.current();   // near the end: bring the next page
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (settled && !loading) openActive(); else setEnterPending(true);   // typed and pressed Enter at once: open the top match when the search is done
+    }
+  }
+
+  async function print(cols: string[]) {
+    if (!sel.size) return;
+    const w = window.open("", "_blank");
+    if (!w) { setToast("Allow pop-ups to print"); return; }
+    w.document.write("<p style='font-family:sans-serif;padding:20px'>Preparing list…</p>");
+    setPrinting(true);
+    try {
+      const found: Customer[] = [];
+      for (let off = 0; off < 5000; off += 100) {
+        const r = await fetch("/api/customers/browse?" + params(off, 100));
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || "Could not load customers");
+        found.push(...j.items);
+        if (found.length >= j.total || !j.items.length) break;
+      }
+      const all = found.filter((c) => sel.has(c.id));
+      if (!all.length) throw new Error("The selected customers could not be loaded");
+      const sum = all.reduce((t, c) => t + (c.balance > 0 ? c.balance : 0), 0);
+      const sumOver = all.reduce((t, c) => t + (c.overdue ?? 0), 0);
+      const chosen = PRINT_ORDER.filter((k) => cols.includes(k));
+      const printed = new Date().toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+      await printTable(w, {
+        title: "Customers list",
+        note: all.length + " customers · Balance " + rs(sum) + (chosen.includes("overdue") ? " · Overdue " + rs(sumOver) : "") + " · Printed " + printed,
+        head: ["#", ...chosen.map((k) => PRINT_COLS[k].label)],
+        right: chosen.map((k, i) => (PRINT_COLS[k].right ? i + 1 : -1)).filter((i) => i >= 0), landscape: true,
+        rows: all.map((c, i) => [String(i + 1), ...chosen.map((k) => PRINT_COLS[k].cell(c))]),
+      });
+    } catch (e) {
+      w.close();
+      setToast((e as Error).message);
+    } finally {
+      setPrinting(false);
+    }
+  }
+
+  async function setStatusSelected(status: "archived" | "active") {
+    const ids = [...sel];
+    const text = status === "archived"
+      ? "Move " + ids.length.toLocaleString() + " customer(s) to the archive?\n\nThey disappear from the customers list and are taken off their routes. Their history and balance are kept, and you can make them active again from Groups > Archived."
+      : "Make " + ids.length.toLocaleString() + " customer(s) active again? They stay without a route until you move them to one.";
+    if (!window.confirm(text)) return;
+    setArchiving(true);
+    const r = await fetch("/api/customers/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, status }) });
+    const j = await r.json().catch(() => ({}));
+    setArchiving(false);
+    if (!r.ok) return setToast(j.error || "Could not change the customers");
+    setSel(new Set()); setToast(j.changed + " customer(s) " + (status === "archived" ? "moved to the archive" : "made active")); load(0);
+  }
+  const archiveSelected = () => setStatusSelected("archived");
+  const restoreSelected = () => setStatusSelected("active");
+
+  const selBar = sel.size > 0 ? (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface p-2">
+      <span className="flex-1 text-sm font-semibold">{sel.size} selected</span>
+      <button className="btn min-h-9 px-3" onClick={() => setSel(new Set())}>Clear</button>
+      {canGroup && <button className="btn min-h-9 px-3" onClick={() => setGrouping(true)}>Add to group</button>}
+      {canMove && <button className="btn min-h-9 px-3" onClick={() => setMoving(true)}>Move to route</button>}
+      {can("customers.edit") && group !== ARCHIVED && <button className="btn min-h-9 px-3" disabled={archiving} onClick={archiveSelected}>{archiving ? <><Spinner /> Archiving…</> : "Move to archive"}</button>}
+      {can("customers.edit") && group === ARCHIVED && <button className="btn min-h-9 px-3" disabled={archiving} onClick={restoreSelected}>Make active</button>}
+      {canMove && <button className="btn min-h-9 px-3" onClick={() => setMovingArea(true)}>Move to area</button>}
+      {canMove && <button className="btn min-h-9 px-3" onClick={() => setMovingCity(true)}>Move areas to city</button>}
+      {sel.size === 2 && can("customers.edit") && <button className="btn min-h-9 px-3" onClick={() => setMerging(true)}>Merge 2 profiles</button>}
+      <button className="btn btn-primary min-h-9 px-3" disabled={printing} onClick={() => setPickCols(true)}>{printing ? <><Spinner /> Preparing…</> : "🖨 Print list"}</button>
+    </div>
+  ) : null;
+
+  return (
+    <div className="cust-page">
+      <header className="sticky top-0 z-20 border-b border-line bg-bg px-3 pb-2 pt-[calc(env(safe-area-inset-top)+0.5rem)] lg:static lg:border-0 lg:px-5 lg:pb-0 lg:pt-4">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+          {canAddCustomer(user) && <Link href="/customers/new" className="btn btn-primary hidden lg:order-1 lg:inline-flex">Add customer</Link>}
+          <div className="relative order-1 w-full lg:order-4 lg:flex-1">
+            <input ref={searchRef} className="input pr-10" type="text" inputMode="search" enterKeyHint="search" placeholder="Search code, name, phone or owner" value={q} onChange={(e) => { setQ(e.target.value); setSettled(false); }} onKeyDown={searchKeys} onFocus={() => setKbd(true)} onBlur={() => setKbd(false)} aria-label="Search customers" aria-keyshortcuts="ArrowUp ArrowDown Enter" />
+            {q && <button type="button" className="btn absolute inset-y-0 right-1 min-h-9 border-0 bg-transparent px-2" onClick={() => { setQ(""); setSettled(false); }} aria-label="Clear search">✕</button>}
+          </div>
+          <div className="order-2 grid grid-cols-2 gap-2 lg:order-3 lg:flex">
+            <FilterSelect className="lg:w-44" value={route} onChange={setRoute} ariaLabel="Route" allLabel="All routes"
+              top={[{ value: "none", label: "No route" }]} options={routes.map((r) => ({ value: r.id, label: r.name, hint: r.salesman?.name }))} />
+            <FilterSelect className="lg:w-52" value={area} onChange={setArea} ariaLabel="Area" allLabel="All areas"
+              top={[{ value: "none", label: "No area" }]} options={cities.flatMap((c) => c.areas.map((a) => ({ value: a.id, label: a.name, hint: c.name })))} />
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2 lg:mt-3">
+          <FilterSelect className="w-44" value={group} onChange={setGroup} ariaLabel="Group" allLabel="All groups"
+            options={groups.map((g) => ({ value: g.id, label: g.name, hint: String(g.customers) }))} bottom={[{ value: ARCHIVED, label: "Archived", hint: "archived customers" }]} />
+          <select className="input w-44" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Customers or suppliers">
+            <option value="">All customers</option>
+            <option value="C">Customers only</option>
+            <option value="S">Also suppliers (S)</option>
+          </select>
+          {types.length > 0 && (
+            <select className="input w-44" value={type} onChange={(e) => setType(e.target.value)} aria-label="Customer type">
+              <option value="">All types</option>
+              {types.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.customers})</option>)}
+              <option value="none">No type</option>
+            </select>
+          )}
+          <button className={"chip " + (overdue ? "chip-on" : "")} aria-pressed={overdue} onClick={() => setOverdue((v) => !v)}>Overdue invoices</button>
+          {overdue && <input className="input w-36" type="number" inputMode="numeric" min="0" aria-label="Smallest overdue amount" placeholder="Overdue from Rs" value={overMin} onChange={(e) => setOverMin(e.target.value)} />}
+          <button className={"chip " + (balMin === "1" && !balMax ? "chip-on" : "")} aria-pressed={balMin === "1" && !balMax} onClick={() => { if (balMin === "1" && !balMax) setBalMin(""); else { setBalMin("1"); setBalMax(""); } }}>Owing</button>
+          <input className="input w-32" type="number" inputMode="numeric" aria-label="Balance from" placeholder="Balance from" value={balMin} onChange={(e) => setBalMin(e.target.value)} />
+          <input className="input w-32" type="number" inputMode="numeric" aria-label="Balance up to" placeholder="Balance up to" value={balMax} onChange={(e) => setBalMax(e.target.value)} />
+          {(balMin || balMax || overMin) && <button className="btn min-h-9 px-3 text-sm" onClick={() => { setBalMin(""); setBalMax(""); setOverMin(""); }}>Clear amounts</button>}
+          {canSelect && total > 0 && <button className="btn min-h-9 px-3" disabled={selectingAll} onClick={toggleAll}>{selectingAll ? <><Spinner /> Selecting…</> : allOn ? "Clear selection" : "Select all " + total.toLocaleString()}</button>}
+        </div>
+        {selBar && <div className="mt-2 lg:hidden">{selBar}</div>}
+        <LoadingBar active={loading} className="mt-2" />
+      </header>
+      {/* computer: the selection buttons stay right under the top menu while the list scrolls */}
+      {selBar && <div ref={barBox} className="sticky top-12 z-30 hidden border-b border-line bg-bg px-5 py-2 shadow-md lg:block">{selBar}</div>}
+      {loading && !items.length && !error && <ListSkeleton />}
+      {!error && (items.length > 0 || !loading) && <p className="px-3 pt-3 text-sm font-semibold lg:px-6" aria-live="polite">{total.toLocaleString()} customer{total === 1 ? "" : "s"}{sel.size ? <span className="font-normal text-muted"> · {sel.size.toLocaleString()} selected</span> : null}</p>}
+
+      {/* phone: cards */}
+      <ul className="space-y-2 p-3 lg:hidden">
+        {items.map((c) => (
+          <li key={c.id} className="card p-3">
+            <div className="flex items-start gap-2">
+              {canSelect && <input type="checkbox" className="mt-1 size-5 shrink-0" checked={sel.has(c.id)} onChange={() => toggle(c.id)} aria-label={"Select " + c.name} />}
+              <Link href={"/customers/" + c.id} className="block min-w-0 flex-1 active:opacity-70">
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 font-semibold leading-snug">{withArea(c.name, c.area?.name)}</p>
+                  <span className="shrink-0 text-xs text-muted">{c.code}{c.ora_ccode != null ? " · " + c.ora_ccode : ""}{c.is_supplier && <b title="Also a supplier" className="ml-1 rounded bg-accent px-1 text-accent-ink">S</b>}</span>
+                </div>
+                {c.name_ur && <p className="ur text-sm text-muted">{c.name_ur}</p>}
+                <p className="text-sm text-muted">{[c.owner, place(c)].filter(Boolean).join(" · ")}</p>
+                <div className="mt-1 flex flex-wrap gap-1 text-xs">
+                  {c.route ? <span className="pill bg-bg text-muted">{c.route.name}</span> : <span className="pill bg-red-bg text-red">No route</span>}
+                  {c.balance > 0 && <span className="pill bg-red-bg text-red">Due {rs(c.balance)}</span>}
+                  {!!c.overdue && <span className="pill bg-red-bg text-red">Overdue {rs(c.overdue)}{c.overdue_days != null ? " · " + c.overdue_days + (c.overdue_days === 1 ? " day" : " days") : ""}</span>}
+                  {c.type && <span className="pill bg-green-bg text-green">{c.type.name}</span>}
+                  {c.groups?.map((g) => <span key={g.id} className="pill bg-amber-bg text-amber">{g.name}</span>)}
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  Visit {fd(c.last_visit_date)} · Paid {fd(c.last_payment_date)}{c.last_payment_amount != null ? " (" + rs(c.last_payment_amount) + ")" : ""} · Order {fd(c.last_order_date)}
+                </p>
+              </Link>
+            </div>
+            <div className="mt-2 flex gap-2">
+              {telLink(c.phone) && <a href={telLink(c.phone)!} className="btn min-h-9 flex-1 justify-start gap-2 text-sm">📞 {c.phone}</a>}
+              <button className="btn min-h-9 flex-1 text-sm" onClick={() => setBills({ id: c.id, name: c.name })}>Unpaid invoices</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {/* desktop: table; click a row to open the customer */}
+      <section className="card mx-5 mt-3 hidden p-3.5 lg:block">
+        <div className="overflow-x-clip">
+          <table className="sticky-head w-full border-collapse text-sm" style={{ "--thead-top": "calc(3rem + " + barH + "px)" } as React.CSSProperties}>
+            <thead>
+              <tr className="text-left text-[12.5px] text-muted">
+                <th className="w-8 border-b border-line px-2 py-1.5">{canSelect && <input type="checkbox" className="size-4" checked={allOn} disabled={selectingAll} onChange={toggleAll} aria-label="Select all customers" />}</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Code</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Customer</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Area / route</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Salesman</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Last visit</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Last payment</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold">Last order</th>
+                <th className="border-b border-line px-2 py-1.5 text-right font-semibold">Balance</th>
+                {overdue && <th className="border-b border-line px-2 py-1.5 text-right font-semibold">Overdue</th>}
+                {overdue && <th className="border-b border-line px-2 py-1.5 text-right font-semibold">Days overdue</th>}
+                <th className="border-b border-line px-2 py-1.5 text-right font-semibold">Credit limit</th>
+                <th className="border-b border-line px-2 py-1.5 font-semibold"><span className="sr-only">Unpaid invoices</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((c, i) => (
+                <tr key={c.id} id={"cust-row-" + i} className={"scroll-mb-8 scroll-mt-28 cursor-pointer hover:bg-bg " + (kbd && i === active ? "bg-bg outline outline-2 -outline-offset-2 outline-accent" : "")} onClick={() => open(c.id)}>
+                  <td className="border-b border-line px-2 py-2" onClick={(e) => e.stopPropagation()}>{canSelect && <input type="checkbox" className="size-4" checked={sel.has(c.id)} onChange={() => toggle(c.id)} aria-label={"Select " + c.name} />}</td>
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2 text-muted">{c.code}{c.is_supplier && <b title="Also a supplier" className="ml-1 rounded bg-accent px-1 text-xs text-accent-ink">S</b>}{c.ora_ccode != null && <div className="text-xs">{c.ora_ccode}</div>}</td>
+                  <td className="border-b border-line px-2 py-2">
+                    <Link href={"/customers/" + c.id} onClick={(e) => e.stopPropagation()} className="font-semibold hover:underline">{withArea(c.name, c.area?.name)}</Link>
+                    {c.name_ur && <div className="ur text-[13px] leading-8 text-muted">{c.name_ur}</div>}
+                    <div className="text-xs text-muted">{[c.owner, c.phone, c.phone2].filter(Boolean).join(" · ")}</div>
+                    {(c.type || !!c.groups?.length) && <div className="mt-0.5 flex flex-wrap gap-1">{c.type && <span className="pill bg-green-bg text-green">{c.type.name}</span>}{c.groups?.map((g) => <span key={g.id} className="pill bg-amber-bg text-amber">{g.name}</span>)}</div>}
+                    {c.last_remark && <div className="max-w-xs truncate text-xs italic text-muted" title={c.last_remark}>“{c.last_remark}”</div>}
+                  </td>
+                  <td className="border-b border-line px-2 py-2">
+                    {place(c) || "—"}
+                    <div className="text-xs">{c.route ? <span className="text-muted">{c.route.name}</span> : <span className="pill bg-red-bg text-red">Not in any route</span>}</div>
+                  </td>
+                  <td className="border-b border-line px-2 py-2">{c.route?.salesman?.name ?? "—"}</td>
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2">{fd(c.last_visit_date)}</td>
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2">
+                    {fd(c.last_payment_date)}
+                    {c.last_payment_amount != null && <div className="text-xs text-muted">{rs(c.last_payment_amount)}</div>}
+                  </td>
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2">{fd(c.last_order_date)}</td>
+                  <td className={"whitespace-nowrap border-b border-line px-2 py-2 text-right " + (c.balance > 0 ? "font-semibold text-red" : "")}>{c.balance ? rs(c.balance) : "—"}</td>
+                  {overdue && <td className="whitespace-nowrap border-b border-line px-2 py-2 text-right font-semibold text-red">{c.overdue ? rs(c.overdue) : "—"}</td>}
+                  {overdue && <td className="whitespace-nowrap border-b border-line px-2 py-2 text-right font-semibold text-red">{c.overdue_days != null ? c.overdue_days + (c.overdue_days === 1 ? " day" : " days") : "—"}</td>}
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2 text-right">{c.credit_limit > 0 ? rs(c.credit_limit) : "—"}</td>
+                  <td className="whitespace-nowrap border-b border-line px-2 py-2 text-right" onClick={(e) => e.stopPropagation()}><button className="btn min-h-8 px-2 text-[13px]" onClick={() => setBills({ id: c.id, name: c.name })}>Unpaid invoices</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-2 text-xs text-muted">{items.length.toLocaleString()} of {total.toLocaleString()} customers</p>
+      </section>
+
+      <div className="px-3 pb-6 text-center text-sm text-muted lg:px-5 lg:pt-3">
+        {error && <p className="mb-2 text-red">{error} <button className="underline" onClick={() => load(items.length)}>Retry</button></p>}
+        {!loading && !error && !items.length && <p>No customers match these filters.</p>}
+        {loading && items.length > 0 && <p><Spinner /> Loading…</p>}
+        <div ref={sentinel} className="h-1" />
+      </div>
+
+      {canAddCustomer(user) && (
+        <Link href="/customers/new" aria-label="Add customer"
+          className="fixed bottom-[calc(env(safe-area-inset-bottom)+4.5rem)] right-4 z-20 flex size-14 items-center justify-center rounded-full bg-accent text-3xl text-accent-ink shadow-lg active:opacity-80 lg:hidden">＋</Link>
+      )}
+
+      {movingCity && <MoveAreasToCityModal ids={[...sel]} cities={cities} onClose={() => setMovingCity(false)} onDone={(m) => { setMovingCity(false); setSel(new Set()); setToast(m); load(0); }} />}
+      {movingArea && <MoveAreaModal ids={[...sel]} cities={cities} onClose={() => setMovingArea(false)} onDone={(n, none) => { setMovingArea(false); setSel(new Set()); setToast(n + " customer(s) " + (none ? "now have no area" : "moved to the area")); load(0); }} />}
+      {bills && <UnpaidBillsModal customer={bills} onClose={() => setBills(null)} />}
+      {pickCols && <PrintColumnsModal count={sel.size} withOverdue={overdue} onClose={() => setPickCols(false)} onPrint={(cols) => { setPickCols(false); print(cols); }} />}
+      {moving && <MoveModal large allowNone ids={[...sel]} routes={routes} onClose={() => setMoving(false)} onDone={(n) => { setMoving(false); setSel(new Set()); setToast(n + " customer(s) moved"); load(0); }} />}
+      {merging && sel.size === 2 && <MergeCustomersModal ids={[...sel] as [string, string]} onClose={() => setMerging(false)} onDone={(m) => { setMerging(false); setSel(new Set()); setToast(m); load(0); }} />}
+      {grouping && <BulkGroupModal ids={[...sel]} onClose={() => setGrouping(false)} onDone={(m) => { setGrouping(false); setSel(new Set()); setToast(m); loadGroups(); load(0); }} />}
+      {toast && <Toast msg={toast} onHide={() => setToast("")} />}
+    </div>
+  );
+}
+
+export function MoveModal({ ids, routes, onClose, onDone, allowNone = false, large = false }: { ids: string[]; routes: Route[]; onClose: () => void; onDone: (n: number) => void; allowNone?: boolean; large?: boolean }) {
+  const [routeId, setRouteId] = useState(routes[0]?.id ?? (allowNone ? "none" : ""));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const target = routes.find((r) => r.id === routeId);
+  async function go() {
+    setBusy(true); setError("");
+    const none = routeId === "none";
+    const r = await fetch("/api/customers/bulk-move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, route_id: none ? null : routeId }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (!r.ok) return setError(j.error || "Could not move");
+    onDone(j.moved ?? j.moved_route ?? 0);
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-end bg-black/50 lg:items-center" onClick={onClose}>
+      <div role="dialog" aria-label="Move to route" onClick={(e) => e.stopPropagation()}
+        className={"mx-auto w-full rounded-t-2xl bg-surface p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] lg:rounded-2xl lg:pb-4 " + (large ? "min-h-[70vh] max-w-none lg:w-[80vw]" : "max-w-2xl lg:max-w-md")}>
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line lg:hidden" />
+        <h2 className="mb-3 text-base font-semibold">Move {ids.length} customer{ids.length === 1 ? "" : "s"} to another route</h2>
+        <label className="label" htmlFor="mv-route">New route</label>
+        <FilterSelect id="mv-route" className="w-full" value={routeId} onChange={setRouteId} ariaLabel="Route" allLabel="Choose a route"
+          top={allowNone ? [{ value: "none", label: "No route (take off their route)" }] : undefined}
+          options={routes.map((r) => ({ value: r.id, label: r.name, hint: r.salesman?.name }))} />
+        <p className="mt-2 text-sm text-muted">{routeId === "none" ? <>These customers will be on <b className="text-ink">no route</b>. Their area stays.</> : <>Salesman: <b className="text-ink">{target?.salesman?.name ?? "none yet"}</b>.</>} Past invoices and payments keep their original salesman and route.</p>
+        {error && <p role="alert" className="mt-3 rounded-lg bg-red-bg p-2 text-sm text-red">{error}</p>}
+        <div className="mt-4 grid grid-cols-2 gap-2 lg:flex lg:justify-end">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy || !routeId} onClick={go}>{busy ? <><Spinner /> Moving…</> : "Move"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Move the selected customers to an area, or take them off their area ("No area"). Their route stays. */
+export function MoveAreaModal({ ids, cities, onClose, onDone }: { ids: string[]; cities: City[]; onClose: () => void; onDone: (n: number, none: boolean) => void }) {
+  const [areaId, setAreaId] = useState("none");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function go() {
+    setBusy(true); setError("");
+    const r = await fetch("/api/customers/bulk-move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, area_id: areaId === "none" ? null : areaId }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (!r.ok) return setError(j.error || "Could not move");
+    onDone(j.moved_area ?? 0, areaId === "none");
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-end bg-black/50 lg:items-center" onClick={onClose}>
+      <div role="dialog" aria-label="Move to area" onClick={(e) => e.stopPropagation()}
+        className="mx-auto min-h-[70vh] w-full max-w-none rounded-t-2xl bg-surface p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] lg:w-[80vw] lg:rounded-2xl lg:pb-4">
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line lg:hidden" />
+        <h2 className="mb-3 text-base font-semibold">Move {ids.length} customer{ids.length === 1 ? "" : "s"} to an area</h2>
+        <label className="label" htmlFor="mv-area">New area</label>
+        <FilterSelect id="mv-area" className="w-full" value={areaId} onChange={setAreaId} ariaLabel="Area" allLabel="Choose an area"
+          top={[{ value: "none", label: "No area (take off their area)" }]}
+          options={cities.flatMap((c) => c.areas.map((a) => ({ value: a.id, label: a.name, hint: c.name })))} />
+        <p className="mt-2 text-sm text-muted">Their route stays as it is.</p>
+        {error && <p role="alert" className="mt-3 rounded-lg bg-red-bg p-2 text-sm text-red">{error}</p>}
+        <div className="mt-4 grid grid-cols-2 gap-2 lg:flex lg:justify-end">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy || !areaId} onClick={go}>{busy ? <><Spinner /> Moving…</> : "Move"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Moves every area the selected customers are in to one city. This changes the areas themselves, so the other customers of those areas move with them. */
+export function MoveAreasToCityModal({ ids, cities, onClose, onDone }: { ids: string[]; cities: City[]; onClose: () => void; onDone: (msg: string) => void }) {
+  const [cityId, setCityId] = useState("");
+  const [info, setInfo] = useState<{ areas: { id: string; name: string; city: string }[]; customers: number; conflicts: string[]; city: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setInfo(null); setError("");
+    if (!cityId) return;
+    let live = true;
+    fetch("/api/customers/areas-to-city", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, city_id: cityId, dry_run: true }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!live) return; if (!r.ok) setError(j.error || "Could not check"); else setInfo(j); });
+    return () => { live = false; };
+  }, [cityId, ids.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function go() {
+    setBusy(true); setError("");
+    const r = await fetch("/api/customers/areas-to-city", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, city_id: cityId }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (!r.ok) return setError(j.error || "Could not move");
+    onDone(j.moved + " area(s) moved to " + j.city);
+  }
+  return (
+    <Sheet large title="Move areas to a city" sub={ids.length + " customer" + (ids.length === 1 ? "" : "s") + " selected"} onClose={onClose}>
+      <label className="label" htmlFor="mc-city">City</label>
+      <FilterSelect id="mc-city" className="w-full" value={cityId} onChange={setCityId} ariaLabel="City" allLabel="Choose a city" options={cities.map((c) => ({ value: c.id, label: c.name, hint: c.areas.length + " areas" }))} />
+      {info && (
+        <div className="mt-3 rounded-lg bg-bg p-3 text-sm">
+          <p><b>{info.areas.length}</b> area(s) of the selected customers will move to <b>{info.city}</b>: {info.areas.map((a) => a.name + " (" + a.city + ")").join(", ")}.</p>
+          <p className="mt-1 text-muted">{info.customers.toLocaleString()} customer(s) live in these areas (also those not selected) and are then in {info.city}.</p>
+          {info.conflicts.length > 0 && <p className="mt-1 font-semibold text-red">{info.city} already has an area named {info.conflicts.join(", ")}: it cannot be moved.</p>}
+        </div>
+      )}
+      {error && <p role="alert" className="mt-3 rounded-lg bg-red-bg p-2 text-sm text-red">{error}</p>}
+      <div className="mt-4 flex gap-2"><button className="btn btn-primary flex-1" disabled={busy || !info || info.conflicts.length > 0} onClick={go}>{busy ? <><Spinner /> Moving…</> : "Move areas"}</button><button className="btn" onClick={onClose}>Cancel</button></div>
+    </Sheet>
+  );
+}
+
+/** Asks which columns to print (the choice is remembered). The overdue columns are ticked when the overdue filter is on. */
+function PrintColumnsModal({ count, withOverdue, onClose, onPrint }: { count: number; withOverdue: boolean; onClose: () => void; onPrint: (cols: string[]) => void }) {
+  const base = ["code", "customer", "area", "visit", "payment", "order", "balance"];
+  const [cols, setCols] = useState<string[]>(() => {
+    let saved: string[] | null = null;
+    try { const x = JSON.parse(localStorage.getItem("customers:printcols") ?? "null"); if (Array.isArray(x)) saved = x.map(String).filter((k) => (PRINT_ORDER as readonly string[]).includes(k)); } catch { /* none saved */ }
+    const picked = saved && saved.length ? saved : base;
+    const rest = picked.filter((k) => k !== "overdue" && k !== "days");
+    return withOverdue ? [...rest, "overdue", "days"] : rest;
+  });
+  const toggle = (k: string) => setCols((l) => (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]));
+  function go() {
+    try { localStorage.setItem("customers:printcols", JSON.stringify(cols)); } catch { /* private mode */ }
+    onPrint(cols);
+  }
+  return (
+    <Sheet large title={"Print " + count + " customer" + (count === 1 ? "" : "s")} onClose={onClose}>
+      <p className="mb-2 text-sm text-muted">Choose the columns to print.</p>
+      <div className="grid grid-cols-2 gap-2">
+        {PRINT_ORDER.map((k) => (
+          <label key={k} className={"flex min-h-11 items-center gap-2 rounded-lg border border-line px-3 text-sm " + (cols.includes(k) ? "bg-brand-soft font-semibold" : "")}>
+            <input type="checkbox" className="size-4" checked={cols.includes(k)} onChange={() => toggle(k)} /> {PRINT_COLS[k].label}
+          </label>
+        ))}
+      </div>
+      {!withOverdue && cols.some((k) => k === "overdue" || k === "days") && <p className="mt-2 text-xs text-muted">Overdue amounts and days are only worked out when the Overdue invoices filter is on; otherwise they print as dashes.</p>}
+      <div className="mt-4 flex gap-2">
+        <button className="btn btn-primary flex-1" disabled={!cols.length} onClick={go}>🖨 Print</button>
+        <button className="btn" onClick={onClose}>Cancel</button>
+      </div>
+    </Sheet>
+  );
+}
+
+/** The unpaid invoices of one customer: invoice no, age in days and the amount still due. */
+function UnpaidBillsModal({ customer, onClose }: { customer: { id: string; name: string }; onClose: () => void }) {
+  const [d, setD] = useState<{ bills: { no: string; days: number; due: number }[]; total: number } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    fetch("/api/customers/" + customer.id + "/bills").then((r) => r.json().then((j) => ({ r, j }))).then(({ r, j }) => { if (r.ok) setD(j); else setError(j.error || "Could not load the invoices"); }).catch(() => setError("Could not load the invoices"));
+  }, [customer.id]);
+  const th = "border-b border-line px-2 py-1.5 text-left text-xs font-semibold text-muted";
+  return (
+    <Sheet title="Unpaid invoices" sub={customer.name} onClose={onClose}>
+      {!d && !error && <p className="py-4 text-center text-sm text-muted"><Spinner /> Loading…</p>}
+      {error && <p role="alert" className="rounded-lg bg-red-bg p-2 text-sm text-red">{error}</p>}
+      {d && !d.bills.length && <p className="py-4 text-center text-sm text-muted">No unpaid invoice.</p>}
+      {d && d.bills.length > 0 && (
+        <>
+          <table className="w-full border-collapse text-sm">
+            <thead><tr><th className={th}>Invoice</th><th className={th + " text-right"}>Age</th><th className={th + " text-right"}>Amount due</th></tr></thead>
+            <tbody>{d.bills.map((b, i) => (
+              <tr key={i}><td className="border-b border-line px-2 py-1.5">{b.no}</td>
+                <td className={"border-b border-line px-2 py-1.5 text-right " + (b.days > 30 ? "font-semibold text-red" : "")}>{b.days} day{b.days === 1 ? "" : "s"}</td>
+                <td className="border-b border-line px-2 py-1.5 text-right font-semibold">{rs(b.due)}</td></tr>
+            ))}</tbody>
+            <tfoot><tr className="font-bold"><td className="px-2 py-2" colSpan={2}>Total unpaid</td><td className="px-2 py-2 text-right">{rs(d.total)}</td></tr></tfoot>
+          </table>
+        </>
+      )}
+    </Sheet>
+  );
+}

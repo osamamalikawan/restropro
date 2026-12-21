@@ -1,7 +1,9 @@
 "use client";
 import { SessionHeartbeat } from "@/components/session-heartbeat";
 import { NewOrderAlert } from "@/components/new-order-alert";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { ShellControlsContext } from "./shell-controls";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
 import type { Role } from "./nav-config";
@@ -33,6 +35,23 @@ export function DashboardShell({
   // closed); true flips both at once — collapses the sidebar on desktop, opens the
   // off-canvas drawer on mobile. See sidebar.tsx for how each breakpoint reads it.
   const [navToggled, setNavToggled] = useState(false);
+  // Top bar hidden from the POS search row; remembered on this device. It only applies to the POS,
+  // so every other page always has its top bar.
+  const onPos = usePathname()?.startsWith("/pos") ?? false;
+  const [hideTop, setHideTop] = useState(false);
+  useEffect(() => {
+    try {
+      setHideTop(localStorage.getItem("rp_pos_hide_top") === "1");
+    } catch {}
+  }, []);
+  const topHidden = onPos && hideTop;
+  const toggleSidebar = () => setNavToggled((v) => !v);
+  const toggleTop = () => {
+    setHideTop(!hideTop);
+    try {
+      localStorage.setItem("rp_pos_hide_top", hideTop ? "0" : "1");
+    } catch {}
+  };
 
   return (
     <div className="h-dvh overflow-hidden bg-canvas text-ink-strong flex">
@@ -55,15 +74,20 @@ export function DashboardShell({
         />
       )}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <Topbar
-          employeeName={employeeName}
-          employeeId={employeeId}
-          role={role}
-          subStatus={subStatus}
-          extra={headerExtra}
-          onToggleSidebar={() => setNavToggled((v) => !v)}
-        />
-        <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>
+        {/* hidden with CSS, not removed, so the desktop sync status inside it keeps running */}
+        <div className={topHidden ? "hidden" : "contents"}>
+          <Topbar
+            employeeName={employeeName}
+            employeeId={employeeId}
+            role={role}
+            subStatus={subStatus}
+            extra={headerExtra}
+            onToggleSidebar={toggleSidebar}
+          />
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <ShellControlsContext.Provider value={{ topHidden, toggleTop, toggleSidebar }}>{children}</ShellControlsContext.Provider>
+        </div>
       </div>
     </div>
   );

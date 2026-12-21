@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import Link from "next/link";
-import { ArrowLeft, ChevronDown, Minus, Pause, Plus, Search, ShoppingBag, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, Minus, PanelLeft, PanelTop, Pause, Plus, Search, ShoppingBag, X } from "lucide-react";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { readFast, pullAndCache, startBackgroundSync } from "@/lib/sync";
@@ -27,6 +27,8 @@ import { getPosLayout, type PosLayout } from "@/lib/pos-layout";
 import { ActiveOrdersRail } from "./active-orders-rail";
 import { TableStrip } from "./table-strip";
 import { QtyInput } from "./qty-input";
+import { MoneyInput } from "./cart-line-inputs";
+import { useShellControls } from "@/app/(restaurant)/shell-controls";
 import { CancelOrderDialog, stageOf } from "@/components/cancel-order-dialog";
 import { useActiveOrders, type ActiveOrder } from "./use-active-orders";
 
@@ -58,6 +60,8 @@ type PosSettings = {
   showKitchenPrint: boolean;
   showPrintInvoice: boolean;
   showDiscount: boolean; // Settings -> POS controls -> Allow discounts at checkout
+  priceEditable: boolean; // Settings -> POS controls -> Edit price in cart
+  qtyEditable: boolean; // Settings -> POS controls -> Type quantity in cart
   notePresets: string[]; // quick-note chips for order items (Settings -> Item note shortcuts)
   urdu: boolean; // Settings -> Show item names in Urdu
   receiptHeader: string;
@@ -101,6 +105,8 @@ const categoryUrduOf = (p: Product): string => {
 /** POS menu text: centred, never smaller than 1.3rem. Change the number here to resize all item names. */
 const ITEM_NAME_SIZE = "text-[1.3rem]";
 const TYPE_TAG: Record<OrderType, string> = { dine_in: "Dine in", takeaway: "Takeaway", delivery: "Delivery" };
+const BAR_BUTTON =
+  "grid h-[42px] w-[42px] shrink-0 place-items-center rounded-xl border border-line bg-surface text-ink-mid transition-colors hover:border-chili-500 hover:text-ink-strong";
 const LABEL = "block text-[11px] font-bold uppercase tracking-wide text-ink-faint";
 // FIELD_BASE has no width so a caller can pick w-full / w-28 / flex-1 without the two fighting in CSS
 const FIELD_BASE =
@@ -151,6 +157,7 @@ export function PosClient({
   canCancel?: boolean;
 }) {
   const { ask, tell, dialog } = useConfirm();
+  const shell = useShellControls(); // null when there is no sidebar / top bar around the POS
   const [products, setProducts] = useState<Product[] | null>(null);
   const [tables, setTables] = useState<Table[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
@@ -164,6 +171,8 @@ export function PosClient({
     showKitchenPrint: true,
     showPrintInvoice: true,
     showDiscount: true,
+    priceEditable: false,
+    qtyEditable: true,
     notePresets: [],
     urdu: false,
     receiptHeader: "",
@@ -295,6 +304,8 @@ export function PosClient({
           showKitchenPrint: st.pos_show_kitchen_print !== false,
           showPrintInvoice: st.pos_show_print_invoice !== false,
           showDiscount: st.show_discount !== false,
+          priceEditable: st.pos_price_editable === true,
+          qtyEditable: st.pos_qty_editable !== false,
           notePresets: Array.isArray(st.note_presets) ? st.note_presets.filter((x: unknown) => typeof x === "string") : [],
           urdu: st.urdu_enabled === true,
           receiptHeader: st.receipt_header ?? "",
@@ -377,6 +388,16 @@ export function PosClient({
   }
   function setQty(productId: string, qty: number) {
     setCart((prev) => prev.map((l) => (l.productId === productId ? { ...l, qty: round2(qty) } : l)).filter((l) => l.qty > 0));
+  }
+  /** Cashier typed the line amount (e.g. "Rs 500 worth"): quantity = amount / unit price. */
+  function setAmount(productId: string, amount: number) {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.productId !== productId || !(l.price > 0)) return l;
+        const qty = round2(amount / l.price);
+        return qty > 0 ? { ...l, qty } : l;
+      })
+    );
   }
   function openNote(productId: string) {
     setNoteFor(productId);
@@ -1185,42 +1206,54 @@ export function PosClient({
                   )}
                 </div>
   );
+  const renderCartLine = (l: CartLine) => (
+    <div key={l.productId} className="flex items-center gap-2 border-b border-line-soft py-3 last:border-b-0">
+      <div className="min-w-0 flex-1">
+        <button type="button" onClick={() => openNote(l.productId)} className="block w-full text-left" title="Tap to add a note">
+          <div className="text-sm font-semibold leading-snug">{l.name}</div>
+          {!settings.priceEditable && <div className="font-mono text-[11px] text-ink-faint">Rs {fmt(l.price)} each</div>}
+          {l.note ? (
+            <div className="mt-0.5 text-[11px] italic leading-snug text-turmeric-400">{l.note}</div>
+          ) : (
+            <div className="mt-0.5 text-[11px] text-ink-faint/70">+ add note</div>
+          )}
+        </button>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <button
+          onClick={() => changeQty(l.productId, -1)}
+          aria-label={`Decrease ${l.name}`}
+          className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
+        >
+          <Minus size={12} />
+        </button>
+        {settings.qtyEditable ? (
+          <QtyInput value={l.qty} onChange={(n) => setQty(l.productId, n)} label={l.name} />
+        ) : (
+          <span className="w-12 text-center text-sm font-semibold">{l.qty}</span>
+        )}
+        <button
+          onClick={() => changeQty(l.productId, 1)}
+          aria-label={`Increase ${l.name}`}
+          className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
+        >
+          <Plus size={12} />
+        </button>
+      </div>
+      {/* typing an amount works out the quantity from the unit price */}
+      {settings.priceEditable ? (
+        <MoneyInput value={lineAmount(l.price, l.qty)} onChange={(n) => setAmount(l.productId, n)} label={`Amount of ${l.name}`} className="w-[76px] px-1.5 text-right" />
+      ) : (
+        <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(lineAmount(l.price, l.qty))}</div>
+      )}
+    </div>
+  );
   const railEditPanel = editLoading ? <p className="mb-3 rounded-lg border border-line bg-raised px-3 py-2 text-xs text-ink-mid">Loading order…</p> : null;
   const railCartLines = (
       cart.length === 0 ? (
             <p className="py-4 text-sm text-ink-faint">Tap a product to start an order.</p>
           ) : (
-            cart.map((l) => (
-              <div key={l.productId} className="flex items-center gap-2 border-b border-line-soft py-3 last:border-b-0">
-                <button type="button" onClick={() => openNote(l.productId)} className="min-w-0 flex-1 text-left" title="Tap to add a note">
-                  <div className="text-sm font-semibold leading-snug">{l.name}</div>
-                  <div className="font-mono text-[11px] text-ink-faint">Rs {fmt(l.price)} each</div>
-                  {l.note ? (
-                    <div className="mt-0.5 text-[11px] italic leading-snug text-turmeric-400">{l.note}</div>
-                  ) : (
-                    <div className="mt-0.5 text-[11px] text-ink-faint/70">+ add note</div>
-                  )}
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => changeQty(l.productId, -1)}
-                    aria-label={`Decrease ${l.name}`}
-                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
-                  >
-                    <Minus size={12} />
-                  </button>
-                  <QtyInput value={l.qty} onChange={(n) => setQty(l.productId, n)} label={l.name} />
-                  <button
-                    onClick={() => changeQty(l.productId, 1)}
-                    aria-label={`Increase ${l.name}`}
-                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-                <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(lineAmount(l.price, l.qty))}</div>
-              </div>
-            ))
+            cart.map((l) => renderCartLine(l))
           )
     );
   const railAside = (
@@ -1391,7 +1424,7 @@ export function PosClient({
   return (
     <main
       className={`${
-        withShell ? "h-[calc(100dvh-4rem)]" : "h-[100dvh]"
+        withShell && !shell?.topHidden ? "h-[calc(100dvh-4rem)]" : "h-[100dvh]"
       } bg-canvas text-ink-strong flex flex-col md:flex-row overflow-hidden`}
     >
       <style>{POS_CSS}</style>
@@ -1517,7 +1550,18 @@ export function PosClient({
           <TableStrip tables={tables} tableId={tableId} occupied={occupiedTables} onPick={setTableId} onOpenOrder={loadSaleForEdit} />
         )}
         {/* search */}
-        <div className="relative mb-3">
+        <div className="mb-3 flex items-center gap-2">
+          {shell && (
+            <>
+              <button type="button" onClick={shell.toggleSidebar} title="Show / hide side bar" aria-label="Show or hide side bar" className={BAR_BUTTON}>
+                <PanelLeft size={17} />
+              </button>
+              <button type="button" onClick={shell.toggleTop} title={shell.topHidden ? "Show top bar" : "Hide top bar"} aria-label={shell.topHidden ? "Show top bar" : "Hide top bar"} className={BAR_BUTTON}>
+                <PanelTop size={17} />
+              </button>
+            </>
+          )}
+        <div className="relative min-w-0 flex-1">
           <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-faint" />
           <input
             ref={searchRef}
@@ -1547,6 +1591,7 @@ export function PosClient({
               <X size={14} />
             </button>
           )}
+        </div>
         </div>
 
         {/* categories */}
@@ -1788,37 +1833,7 @@ export function PosClient({
           {cart.length === 0 ? (
             <p className="py-4 text-sm text-ink-faint">Tap a product to start an order.</p>
           ) : (
-            cart.map((l) => (
-              <div key={l.productId} className="flex items-center gap-2 border-b border-line-soft py-3 last:border-b-0">
-                <button type="button" onClick={() => openNote(l.productId)} className="min-w-0 flex-1 text-left" title="Tap to add a note">
-                  <div className="text-sm font-semibold leading-snug">{l.name}</div>
-                  <div className="font-mono text-[11px] text-ink-faint">Rs {fmt(l.price)} each</div>
-                  {l.note ? (
-                    <div className="mt-0.5 text-[11px] italic leading-snug text-turmeric-400">{l.note}</div>
-                  ) : (
-                    <div className="mt-0.5 text-[11px] text-ink-faint/70">+ add note</div>
-                  )}
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => changeQty(l.productId, -1)}
-                    aria-label={`Decrease ${l.name}`}
-                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
-                  >
-                    <Minus size={12} />
-                  </button>
-                  <QtyInput value={l.qty} onChange={(n) => setQty(l.productId, n)} label={l.name} />
-                  <button
-                    onClick={() => changeQty(l.productId, 1)}
-                    aria-label={`Increase ${l.name}`}
-                    className="grid place-items-center w-7 h-7 rounded-md border border-line bg-raised hover:bg-hover"
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-                <div className="w-[68px] text-right font-mono text-sm font-semibold">Rs {fmt(lineAmount(l.price, l.qty))}</div>
-              </div>
-            ))
+            cart.map((l) => renderCartLine(l))
           )}
         </div>
 

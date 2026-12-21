@@ -28,6 +28,8 @@ type Settings = {
   fbr_fee: number;
   receipt_template: string;
   show_discount?: boolean;
+  pos_price_editable?: boolean;
+  pos_qty_editable?: boolean;
   urdu_enabled?: boolean;
   note_presets?: string[];
 };
@@ -527,6 +529,8 @@ export function SettingsClient({
                       posShowKitchenPrint: s.pos_show_kitchen_print,
                       posShowPrintInvoice: s.pos_show_print_invoice,
                       showDiscount: s.show_discount !== false,
+                      posPriceEditable: s.pos_price_editable === true,
+                      posQtyEditable: s.pos_qty_editable !== false,
                       urduEnabled: s.urdu_enabled === true,
                     },
                     "POS controls saved"
@@ -551,6 +555,11 @@ export function SettingsClient({
             <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
             <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
             <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
+            <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
+            <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
+            <p className="-mt-2 mb-3.5 text-xs text-ink-faint">
+              Price: type the amount of a line (e.g. Rs 500) and the quantity is calculated from it. Quantity: type the quantity; when off, the + and - buttons still work.
+            </p>
             <PosLayoutPicker />
             <ToggleRow label="Show item & category names in Urdu" on={s.urdu_enabled === true} onChange={(v) => set("urdu_enabled", v)} noMargin />
             <p className="mt-1.5 text-xs text-ink-faint">

@@ -66,6 +66,8 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
   fbrFee: "fbr_fee",
   receiptTemplate: "receipt_template",
   showDiscount: "show_discount",
+  posPriceEditable: "pos_price_editable",
+  posQtyEditable: "pos_qty_editable",
   notePresets: "note_presets",
   urduEnabled: "urdu_enabled",
 };
@@ -124,6 +126,9 @@ export async function POST(req: Request) {
       const retry = await admin.from("restaurant_settings").upsert({ restaurant_id: session.restaurantId, ...rest, updated_at: new Date().toISOString() });
       if (retry.error) return NextResponse.json({ error: retry.error.message }, { status: 500 });
       return NextResponse.json({ success: true, warning: "Shift timings saved, but the time zone needs migration 0025_riders_attendance.sql" });
+    }
+    if (error && /pos_price_editable|pos_qty_editable/.test(error.message)) {
+      return NextResponse.json({ error: "Run migration 0030_pos_cart_editing.sql in Supabase first" }, { status: 500 });
     }
     if (error && /single_device_login|idle_logout_minutes/.test(error.message)) {
       return NextResponse.json({ error: "Run migration 0028_session_tracking.sql in Supabase first" }, { status: 500 });
