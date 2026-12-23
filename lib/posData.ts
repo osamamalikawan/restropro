@@ -55,6 +55,10 @@ export type SaleResult = {
   orderNo?: number | string;
   total?: number;
   balance?: number;
+  /** PRA invoicing: the invoice number PRA gave this sale (null when it is not sent yet), and what happened */
+  praInvoiceNo?: string | null;
+  praStatus?: string | null;
+  praError?: string;
   /** true when the sale was only saved on this device and will upload on the next sync */
   offline?: boolean;
 };
@@ -77,5 +81,5 @@ export async function submitSale(payload: Record<string, unknown>, localTotal: n
   });
   const d = await r.json();
   if (!r.ok) return { ok: false, error: d.error || "Checkout failed" };
-  return { ok: true, orderNo: d.orderNo, total: d.total, balance: d.balance ?? 0 };
+  return { ok: true, orderNo: d.orderNo, total: d.total, balance: d.balance ?? 0, praInvoiceNo: d.praInvoiceNo ?? null, praStatus: d.praStatus ?? null, praError: d.praError };
 }

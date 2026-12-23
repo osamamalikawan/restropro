@@ -148,6 +148,7 @@ export function ClassicReceipt({ restaurant, settings, sale }: { restaurant: Rec
       <FbrBlockClassic settings={settings} sale={sale} />
       {settings.receipt_footer && <div className="text-center mt-3">{settings.receipt_footer}</div>}
       <div className="text-center mt-2">Thank you, come again!</div>
+      <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
     </div>
   );
 }
@@ -215,6 +216,7 @@ export function ModernReceipt({ restaurant, settings, sale }: { restaurant: Rece
             {settings.receipt_footer}
           </div>
         )}
+        <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
       </div>
     </div>
   );
@@ -270,6 +272,7 @@ export function MinimalReceipt({ restaurant, settings, sale }: { restaurant: Rec
           {settings.receipt_footer}
         </div>
       )}
+      <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
     </div>
   );
 }
@@ -323,6 +326,7 @@ export function BoldReceipt({ restaurant, settings, sale }: { restaurant: Receip
           </div>
         )}
         {settings.receipt_footer && <div className="text-center mt-4 text-[10px] opacity-60">{settings.receipt_footer}</div>}
+        <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
       </div>
     </div>
   );

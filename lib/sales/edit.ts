@@ -1,3 +1,6 @@
+import { computeBill } from "@/lib/sales/bill";
+import { praTaxPct } from "@/lib/pra/payment";
+import { isCashMethod } from "@/lib/payment-class";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cleanItemNotes } from "@/lib/sales/extras";
 
@@ -42,20 +45,22 @@ export async function applyPosEdit(
   // tax rate: the cash or card rate of the method that carried the most money (same rule as checkout)
   const method = [...payments].sort((a, b) => b.amount - a.amount)[0]?.method ?? "Cash";
   const legacy = st?.tax_rate != null ? Number(st.tax_rate) : 5;
-  const pct = /cash/i.test(method)
-    ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
-    : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
+  const praOn = st?.pra_enabled === true;
+  const pct = praOn
+    ? praTaxPct(method, st)
+    : isCashMethod(method)
+      ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
+      : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
 
   const subtotal = items.reduce((t, i) => t + (Number(i.price) || 0) * (Number(i.qty) || 0), 0);
   const discountOn = st?.show_discount !== false;
   const discount = discountOn ? Math.min(money(pos.discount), subtotal) : 0;
   const discountPercent = discount > 0 && subtotal > 0 ? Math.min(100, Math.round((discount / subtotal) * 10000) / 100) : 0;
-  const taxable = subtotal - discount;
-  const tax = Math.round((taxable * pct) / 100);
   const delivery = orderType === "delivery" ? money(deliveryCharge) : 0;
   const serviceCharge = money(pos.serviceCharge);
   const fbrFee = money(pos.fbrFee);
-  const total = Math.round((taxable + tax + delivery + serviceCharge + fbrFee) * 100) / 100;
+  // with PRA invoicing on, the service and delivery charges are taxable too
+  const { net: taxable, tax, total } = computeBill({ subtotal, discount, serviceCharge, deliveryCharge: delivery, fee: fbrFee, pct, taxExtras: praOn });
   const paid = payments.reduce((t, p) => t + p.amount, 0);
   const status = (sale as { status: string }).status === "cancelled" ? "cancelled" : paid + 0.005 >= total ? "completed" : "unpaid";
 

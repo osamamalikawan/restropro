@@ -37,7 +37,9 @@ export async function GET() {
     settings = created;
   }
 
-  return NextResponse.json({ restaurant, settings });
+  // the PRA access token never leaves the server (tills and the Settings page only learn whether one is saved)
+  const { pra_access_token: praToken, ...safeSettings } = (settings ?? {}) as Record<string, unknown>;
+  return NextResponse.json({ restaurant, settings: { ...safeSettings, pra_main_has_token: !!praToken } });
 }
 
 const SETTINGS_FIELD_MAP: Record<string, string> = {
@@ -50,6 +52,7 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
   cashTaxRate: "cash_tax_rate",
   cardTaxRate: "card_tax_rate",
   posShowKitchenPrint: "pos_show_kitchen_print",
+  kitchenSlipPerItem: "kitchen_slip_per_item",
   posShowPrintInvoice: "pos_show_print_invoice",
   printerName: "printer_name",
   paperWidth: "paper_width",
@@ -70,6 +73,9 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
   posQtyEditable: "pos_qty_editable",
   notePresets: "note_presets",
   urduEnabled: "urdu_enabled",
+  praEnabled: "pra_enabled",
+  praEnvironment: "pra_environment",
+  praPctCode: "pra_pct_code",
 };
 
 /**
@@ -106,6 +112,15 @@ export async function POST(req: Request) {
     if (!Number.isFinite(m) || m < 2 || m > 60) return NextResponse.json({ error: "Sign-out time must be between 2 and 60 minutes" }, { status: 400 });
     settingsPatch.idle_logout_minutes = m;
   }
+  if (settingsPatch.pra_enabled !== undefined) settingsPatch.pra_enabled = settingsPatch.pra_enabled === true;
+  if (settingsPatch.pra_environment !== undefined && !["sandbox", "production"].includes(String(settingsPatch.pra_environment))) {
+    return NextResponse.json({ error: "PRA environment must be sandbox or production" }, { status: 400 });
+  }
+  if (settingsPatch.pra_pct_code !== undefined) {
+    const code = String(settingsPatch.pra_pct_code).replace(/\D/g, "");
+    if (code.length !== 8) return NextResponse.json({ error: "The PCT code must be 8 digits (9801.2000 is entered as 98012000)" }, { status: 400 });
+    settingsPatch.pra_pct_code = code;
+  }
   if (settingsPatch.single_device_login !== undefined) settingsPatch.single_device_login = settingsPatch.single_device_login === true;
   if (settingsPatch.note_presets !== undefined) {
     // keep a clean, short list of unique non-empty strings
@@ -127,8 +142,14 @@ export async function POST(req: Request) {
       if (retry.error) return NextResponse.json({ error: retry.error.message }, { status: 500 });
       return NextResponse.json({ success: true, warning: "Shift timings saved, but the time zone needs migration 0025_riders_attendance.sql" });
     }
+    if (error && /kitchen_slip_per_item/.test(error.message)) {
+      return NextResponse.json({ error: "Run migration 0032_kitchen_slip_per_item.sql in Supabase first" }, { status: 500 });
+    }
     if (error && /pos_price_editable|pos_qty_editable/.test(error.message)) {
       return NextResponse.json({ error: "Run migration 0030_pos_cart_editing.sql in Supabase first" }, { status: 500 });
+    }
+    if (error && /pra_enabled|pra_environment|pra_pct_code/.test(error.message)) {
+      return NextResponse.json({ error: "Run migration 0031_pra_invoicing.sql in Supabase first" }, { status: 500 });
     }
     if (error && /single_device_login|idle_logout_minutes/.test(error.message)) {
       return NextResponse.json({ error: "Run migration 0028_session_tracking.sql in Supabase first" }, { status: 500 });

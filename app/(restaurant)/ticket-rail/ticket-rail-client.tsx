@@ -87,7 +87,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
   const [error, setError] = useState("");
   const [paper, setPaper] = useState("80");
   // receipt details for printing an invoice from here (same source the POS uses)
-  const [receipt, setReceipt] = useState({ name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null as SaleSnapshot["fbr"] });
+  const [receipt, setReceipt] = useState({ name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null as SaleSnapshot["fbr"], kitchenPerItem: false });
   const [areaNames, setAreaNames] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -252,6 +252,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
           header: st.receipt_header ?? "",
           footer: st.receipt_footer ?? "",
           template: String(st.receipt_template ?? "classic"),
+          kitchenPerItem: st.kitchen_slip_per_item === true,
           fbr: st.fbr_enabled ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" } : null,
         });
       })
@@ -406,6 +407,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       total: Number(s.total) || 0,
       payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
       template: receipt.template,
+      kitchenPerItem: receipt.kitchenPerItem,
       fbr: receipt.fbr,
     };
     try {
@@ -441,6 +443,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       total: 0,
       payments: [],
       template: receipt.template,
+      kitchenPerItem: receipt.kitchenPerItem,
       fbr: null,
     };
     try {

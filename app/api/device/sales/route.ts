@@ -1,7 +1,11 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { requireDevice } from "@/lib/auth/require-device";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
+import { extraTaxOnCharges } from "@/lib/sales/bill";
+import { praTaxPct } from "@/lib/pra/payment";
+import { isCashMethod } from "@/lib/payment-class";
+import { fiscalizeSale } from "@/lib/pra/fiscalize";
 import { applyCustomerUpdate, applySaleExtras, discountTaxReduction, type CustomerUpdate } from "@/lib/sales/extras";
 
 type OfflineSale = {
@@ -79,6 +83,7 @@ export async function POST(req: Request) {
   }
 
   const results: SaleResult[] = [];
+  const praQueue: string[] = [];
   for (const s of sales) {
     const id = typeof s?.clientSaleId === "string" ? s.clientSaleId : "";
     const reject = (error: string, retryable = false) => results.push({ clientSaleId: id, ok: false, error, retryable });
@@ -123,9 +128,12 @@ export async function POST(req: Request) {
     const payments = s.payments ?? [];
     const method = [...payments].sort((a, c) => c.amount - a.amount)[0]?.method ?? s.taxMethod ?? "Cash";
     const legacy = st?.tax_rate != null ? Number(st.tax_rate) : 5;
-    const pct = /cash/i.test(method)
-      ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
-      : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
+    const praOn = st?.pra_enabled === true;
+    const pct = praOn
+      ? praTaxPct(method, st)
+      : isCashMethod(method)
+        ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
+        : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
 
     let created = false; // true once create_sale() has committed — from then on the sale exists
     try {
@@ -164,6 +172,20 @@ export async function POST(req: Request) {
       const displayId = deviceNo && seq ? `D${deviceNo}-${String(seq).padStart(4, "0")}` : null;
       const discountOn = st?.show_discount !== false;
       const { discount, taxReduction } = discountOn ? discountTaxReduction(s.items, s.discount, pct) : { discount: 0, taxReduction: 0 };
+      // PRA: the service and delivery charges are taxable, and the sale stores its real tax
+      const cleanMoney = (v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 && n < 10_000_000 ? Math.round(n * 100) / 100 : 0;
+      };
+      const praExtras = praOn
+        ? extraTaxOnCharges({
+            subtotal: s.items.reduce((t, i) => t + (Number(i.price) || 0) * (Number(i.qty) || 0), 0),
+            discount,
+            serviceCharge: cleanMoney(s.serviceCharge),
+            deliveryCharge: s.orderType === "delivery" ? cleanMoney(s.deliveryCharge) : 0,
+            pct,
+          })
+        : null;
       const [done] = await Promise.all([
         applySaleExtras(
           admin,
@@ -180,12 +202,18 @@ export async function POST(req: Request) {
             displayId,
             deviceId: displayId ? deviceId : null,
             deviceSeq: displayId ? seq : null,
+            ...(praExtras ? { extraTax: praExtras.extraTax, tax: praExtras.tax } : {}),
           },
           paid
         ),
         applyCustomerUpdate(admin, restaurantId, s.customerId, s.customerUpdate),
       ]);
       const saleId = done.saleId;
+      // PRA: a paid sale is queued as "pending" and reported right after this response (see after() below)
+      if (praOn && saleId && done.status === "completed") {
+        praQueue.push(saleId);
+        await admin.from("sales").update({ pra_status: "pending", pra_error: null }).eq("id", saleId);
+      }
       const result = { orderNo: done.orderNo ?? "", displayId, total: done.total, status: done.status, balance: done.balance, saleId };
 
       const { error: receiptError } = await admin
@@ -222,5 +250,12 @@ export async function POST(req: Request) {
     }
   }
 
+  // PRA: report the paid sales now that the response is on its way (each one stays "pending" if this is cut short;
+  // Settings > PRA invoicing has a "Send waiting invoices" button for those)
+  if (praQueue.length > 0) {
+    after(async () => {
+      for (const id of praQueue) await fiscalizeSale(admin, restaurantId, id, { timeoutMs: 12000 });
+    });
+  }
   return NextResponse.json({ results });
 }

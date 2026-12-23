@@ -5,6 +5,8 @@ export type ActiveOrder = {
   order_no: number;
   display_id?: string | null;
   order_note?: string | null;
+  pra_invoice_no?: string | null;
+  pra_environment?: string | null;
   item_notes?: { productId: string; name: string; note: string }[] | null;
   order_type: "dine_in" | "takeaway" | "delivery";
   status: "completed" | "unpaid" | "cancelled";

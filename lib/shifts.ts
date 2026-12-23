@@ -1,3 +1,4 @@
+import { isCashMethod } from "@/lib/payment-class";
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { clockInEmployee } from "@/lib/attendance";
 
@@ -118,7 +119,7 @@ export async function computeShiftSummary(
       for (const p of s.sale_payments ?? []) {
         const amt = Number(p.amount) || 0;
         paid += amt;
-        if (/cash/i.test(p.method)) cash += amt;
+        if (isCashMethod(p.method)) cash += amt;
         else byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + amt);
       }
       if (s.status === "unpaid") unpaid += Math.max(total - paid, 0);

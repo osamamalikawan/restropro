@@ -5,6 +5,14 @@ import { getPermissionMatrix } from "@/lib/permissions";
 import { computeStatus } from "@/lib/subscription";
 import { listProducts } from "@/lib/products-query";
 
+/** The PRA access token stays on the server: tills get the settings without it. */
+function stripPraToken(s: Record<string, unknown> | null | undefined) {
+  if (!s) return {};
+  const { pra_access_token: _t, ...rest } = s as Record<string, unknown>;
+  void _t;
+  return rest;
+}
+
 /** Owner-defined order (sort_order) first; plain order if migration 0016 isn't applied yet. */
 async function ordered<T extends { order: (col: string) => any }>(build: () => T, fallbackCol: string) {
   const first = await (build().order("sort_order") as any).order(fallbackCol);
@@ -73,7 +81,7 @@ export async function GET(req: Request) {
     serverTime: new Date().toISOString(),
     deviceNo: devRow?.device_no ?? null,
     restaurant: restaurant.data,
-    settings: settings ?? {},
+    settings: stripPraToken(settings),
     products: products.data ?? [],
     tables: tables.data ?? [],
     areas: areas.data ?? [],

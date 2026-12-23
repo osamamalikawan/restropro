@@ -14,6 +14,8 @@ export type PrintableSale = {
   service_charge?: number | string | null;
   tax?: number | string | null;
   fbr_fee?: number | string | null;
+  pra_invoice_no?: string | null;
+  pra_environment?: string | null;
   total: number | string;
   tables?: { number: number | string } | null;
   customers?: { name?: string | null; phone?: string | null; address?: string | null } | null;
@@ -26,7 +28,7 @@ const TYPE_LABEL: Record<string, string> = { dine_in: "Dine in", takeaway: "Take
 
 type Ctx = {
   paper: string;
-  receipt: { name: string; address: string; phone: string; header: string; footer: string; template: string; fbr: SaleSnapshot["fbr"] };
+  receipt: { name: string; address: string; phone: string; header: string; footer: string; template: string; fbr: SaleSnapshot["fbr"]; praOn: boolean; praEnv: string; kitchenPerItem: boolean };
   areaNames: Record<string, string>;
 };
 let cache: { at: number; ctx: Ctx } | null = null;
@@ -34,7 +36,7 @@ let cache: { at: number; ctx: Ctx } | null = null;
 /** Restaurant details, paper size and delivery area names, read once a minute. */
 export async function getReceiptContext(): Promise<Ctx> {
   if (cache && Date.now() - cache.at < 60_000) return cache.ctx;
-  const ctx: Ctx = { paper: "80", receipt: { name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null }, areaNames: {} };
+  const ctx: Ctx = { paper: "80", receipt: { name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null, praOn: false, praEnv: "sandbox", kitchenPerItem: false }, areaNames: {} };
   try {
     const d = await (await fetch("/api/settings")).json();
     const st = d.settings ?? {};
@@ -47,6 +49,9 @@ export async function getReceiptContext(): Promise<Ctx> {
       footer: st.receipt_footer ?? "",
       template: String(st.receipt_template ?? "classic"),
       fbr: st.fbr_enabled ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" } : null,
+      praOn: st.pra_enabled === true,
+      kitchenPerItem: st.kitchen_slip_per_item === true,
+      praEnv: String(st.pra_environment ?? "sandbox"),
     };
   } catch {
     /* print without the header rather than not at all */
@@ -90,7 +95,9 @@ export function toSnapshot(s: PrintableSale, ctx: Ctx, withHeader = true): SaleS
     total: Number(s.total) || 0,
     payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
     template: ctx.receipt.template,
+    kitchenPerItem: ctx.receipt.kitchenPerItem,
     fbr: ctx.receipt.fbr,
+    pra: ctx.receipt.praOn ? { invoiceNo: s.pra_invoice_no ?? null, environment: s.pra_invoice_no ? s.pra_environment ?? ctx.receipt.praEnv : ctx.receipt.praEnv } : null,
   };
 }
 

@@ -24,6 +24,9 @@ import {
 } from "@/lib/posData";
 import { displayName, hexToRgba, isHexColor } from "@/lib/urdu";
 import { getPosLayout, type PosLayout } from "@/lib/pos-layout";
+import { computeBill } from "@/lib/sales/bill";
+import { isDigitalMethod } from "@/lib/pra/payment";
+import { isCashMethod } from "@/lib/payment-class";
 import { ActiveOrdersRail } from "./active-orders-rail";
 import { TableStrip } from "./table-strip";
 import { QtyInput } from "./qty-input";
@@ -58,10 +61,13 @@ type PosSettings = {
   receiptTemplate: string; // classic | modern | minimal | bold
   fbr: { enabled: boolean; ntn: string; strn: string; posId: string } | null;
   showKitchenPrint: boolean;
+  kitchenPerItem: boolean; // Settings -> POS controls -> separate kitchen slip per item
   showPrintInvoice: boolean;
   showDiscount: boolean; // Settings -> POS controls -> Allow discounts at checkout
   priceEditable: boolean; // Settings -> POS controls -> Edit price in cart
   qtyEditable: boolean; // Settings -> POS controls -> Type quantity in cart
+  praEnabled: boolean; // Settings -> PRA invoicing: charges are taxable, receipts carry the PRA invoice number
+  praEnvironment: string; // "sandbox" | "production"
   notePresets: string[]; // quick-note chips for order items (Settings -> Item note shortcuts)
   urdu: boolean; // Settings -> Show item names in Urdu
   receiptHeader: string;
@@ -79,6 +85,8 @@ type HeldTicket = {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+/** PRA note for a sale that is still unpaid: it gets its invoice number once it is fully paid. */
+const balanceDueNote = (balance?: number) => ((balance ?? 0) > 0 ? "PRA invoice is issued once the order is fully paid" : "");
 // Quantities can be fractions (0.7, 1.3); round to 2 decimals like the database so floats never leak into totals.
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const lineAmount = (price: number, qty: number) => round2(price * qty);
@@ -169,10 +177,13 @@ export function PosClient({
     receiptTemplate: "classic",
     fbr: null,
     showKitchenPrint: true,
+    kitchenPerItem: false,
     showPrintInvoice: true,
     showDiscount: true,
     priceEditable: false,
     qtyEditable: true,
+    praEnabled: false,
+    praEnvironment: "sandbox",
     notePresets: [],
     urdu: false,
     receiptHeader: "",
@@ -236,7 +247,7 @@ export function PosClient({
   const [pendingAction, setPendingAction] = useState<SaveAction | null>(null);
   const [printNote, setPrintNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [lastReceipt, setLastReceipt] = useState<{ orderNo: number | string; total: number; balance: number; offline?: boolean } | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<{ orderNo: number | string; total: number; balance: number; offline?: boolean; pra?: string } | null>(null);
   const saleIdRef = useRef<string>(typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Date.now()));
   const [error, setError] = useState("");
 
@@ -302,10 +313,13 @@ export function PosClient({
             ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" }
             : null,
           showKitchenPrint: st.pos_show_kitchen_print !== false,
+          kitchenPerItem: st.kitchen_slip_per_item === true,
           showPrintInvoice: st.pos_show_print_invoice !== false,
           showDiscount: st.show_discount !== false,
           priceEditable: st.pos_price_editable === true,
           qtyEditable: st.pos_qty_editable !== false,
+          praEnabled: st.pra_enabled === true,
+          praEnvironment: String(st.pra_environment ?? "sandbox"),
           notePresets: Array.isArray(st.note_presets) ? st.note_presets.filter((x: unknown) => typeof x === "string") : [],
           urdu: st.urdu_enabled === true,
           receiptHeader: st.receipt_header ?? "",
@@ -498,7 +512,9 @@ export function PosClient({
     const paidRows = payRows.filter((r) => Number(r.amount) > 0).sort((a, b) => Number(b.amount) - Number(a.amount));
     return (paidRows[0] ?? payRows[0])?.method ?? "Cash";
   })();
-  const isCash = /cash/i.test(primaryMethod);
+  // PRA invoicing: cards, wallets and QR payments get the digital rate, everything else (cash, cheque, bank transfer) the cash rate.
+  // ("JazzCash" contains the word cash, so the old /cash/ test would have taxed wallets as cash.)
+  const isCash = settings.praEnabled ? !isDigitalMethod(primaryMethod) : isCashMethod(primaryMethod);
   const taxPct = isCash ? settings.cashTaxRate : settings.cardTaxRate;
   const taxLabel = `${isCash ? "Cash" : "Card"} tax (${taxPct}%)`;
   // Discount comes off the item subtotal BEFORE tax and service charge.
@@ -509,12 +525,12 @@ export function PosClient({
       : Math.min(Math.round(discountRaw), subtotal);
   const discountPercent = subtotal > 0 ? Math.round((discount / subtotal) * 10000) / 100 : 0;
   const taxable = subtotal - discount;
-  const tax = Math.round((taxable * taxPct) / 100);
   const fee = settings.fbrFee;
   // Default dine-in service charge (Settings -> Restaurant profile), on the discounted item subtotal.
   const serviceCharge = orderType === "dine_in" ? Math.round((taxable * settings.serviceChargeRate) / 100) : 0;
   const serviceLabel = `Service charge (${settings.serviceChargeRate}%)`;
-  const total = taxable + tax + delivery + fee + serviceCharge;
+  // With PRA invoicing on, the service and delivery charges are taxable too (see lib/sales/bill.ts)
+  const { tax, total } = computeBill({ subtotal, discount, serviceCharge, deliveryCharge: delivery, fee, pct: taxPct, taxExtras: settings.praEnabled });
   const paid = payRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const remaining = total - paid;
 
@@ -762,6 +778,7 @@ export function PosClient({
       total,
       payments,
       template: settings.receiptTemplate,
+      kitchenPerItem: settings.kitchenPerItem,
       fbr: settings.fbr,
     };
     setSubmitting(true);
@@ -812,13 +829,24 @@ export function PosClient({
     markOwnOrder(result.orderNo); // this device placed it: no new-order alert for it
     saleIdRef.current = crypto.randomUUID(); // next sale gets a fresh id; a failed attempt above keeps its id so a retry can't double-post
     const data = { orderNo: result.orderNo ?? "", total: result.total ?? total, balance: result.balance ?? 0, offline: !!result.offline };
+    // PRA: the invoice number comes back with the sale (online till). A desktop till gets it after its sale uploads.
+    if (settings.praEnabled) snap.pra = { invoiceNo: result.praInvoiceNo ?? null, environment: settings.praEnvironment };
+    const praNote = !settings.praEnabled
+      ? ""
+      : result.praInvoiceNo
+        ? `PRA invoice ${result.praInvoiceNo}${settings.praEnvironment === "sandbox" ? " (sandbox test)" : ""}`
+        : result.offline
+          ? "PRA invoice number comes after this sale uploads"
+          : result.praStatus === "failed"
+            ? `PRA invoice not received yet: ${result.praError ?? "will be retried"}`
+            : balanceDueNote(result.balance);
 
     // The sale is saved at this point. Close the checkout straight away; printing happens after, and
     // a printer problem must never undo or block the sale.
     setPrintNote("");
     setSubmitting(false);
     setPendingAction(null);
-    setLastReceipt({ orderNo: data.orderNo, total: data.total, balance: data.balance ?? 0, offline: data.offline });
+    setLastReceipt({ orderNo: data.orderNo, total: data.total, balance: data.balance ?? 0, offline: data.offline, pra: praNote });
     setCart([]);
     setIsResumed(false);
     setCheckoutOpen(false);
@@ -940,6 +968,7 @@ export function PosClient({
       payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
       template: settings.receiptTemplate,
       fbr: settings.fbr,
+      pra: settings.praEnabled ? { invoiceNo: s.pra_invoice_no ?? null, environment: s.pra_invoice_no ? s.pra_environment ?? settings.praEnvironment : settings.praEnvironment } : null,
     };
     try {
       await printSale("invoice", snap, s.display_id ?? s.order_no);
@@ -1505,6 +1534,7 @@ export function PosClient({
                 {lastReceipt.balance > 0 && ` (Rs ${fmt(lastReceipt.balance)} still due)`}
                 {lastReceipt.offline && " — saved on this device, uploads when online"}
               </span>
+              {lastReceipt.pra && <span className="block mt-0.5">{lastReceipt.pra}</span>}
               {printNote && <span className="block mt-0.5 text-turmeric-400">{printNote}</span>}
             </span>
             <button onClick={() => setLastReceipt(null)} aria-label="Dismiss" className="shrink-0 opacity-70 hover:opacity-100">

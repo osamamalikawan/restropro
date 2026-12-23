@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
+import { extraTaxOnCharges } from "@/lib/sales/bill";
+import { praTaxPct } from "@/lib/pra/payment";
+import { isCashMethod } from "@/lib/payment-class";
+import { fiscalizeSale } from "@/lib/pra/fiscalize";
 import { applyCustomerUpdate, applySaleExtras, discountTaxReduction, type CustomerUpdate } from "@/lib/sales/extras";
 
 // NOTE: the order-edit handler that used to live in this file is in app/api/sales/edit/route.ts
@@ -63,6 +67,11 @@ export async function GET(req: Request) {
 
 /** POS checkout — the atomic create_sale() Postgres function (stock, payments, customer
  *  auto-create and the accounts entry all happen in one transaction). */
+const cleanMoney = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n < 10_000_000 ? Math.round(n * 100) / 100 : 0;
+};
+
 export async function POST(req: Request) {
   const session = await requireStaffSession();
   if (!session) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
@@ -107,9 +116,13 @@ export async function POST(req: Request) {
   const payments = b.payments ?? [];
   const method = [...payments].sort((a, c) => c.amount - a.amount)[0]?.method ?? b.taxMethod ?? "Cash";
   const legacy = st?.tax_rate != null ? Number(st.tax_rate) : 5;
-  const pct = /cash/i.test(method)
-    ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
-    : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
+  // PRA invoicing on: cards, wallets and QR get the lower (digital) rate, everything else the cash rate
+  const praOn = st?.pra_enabled === true;
+  const pct = praOn
+    ? praTaxPct(method, st)
+    : isCashMethod(method)
+      ? st?.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy
+      : st?.card_tax_rate != null ? Number(st.card_tax_rate) : legacy;
 
   const { data, error } = await admin.rpc("create_sale", {
     p_restaurant_id: session.restaurantId,
@@ -134,6 +147,16 @@ export async function POST(req: Request) {
   // The discount is an admin switch (Settings -> POS controls); when it is off, any discount sent is ignored.
   const discountOn = st?.show_discount !== false;
   const { discount, taxReduction } = discountOn ? discountTaxReduction(b.items, b.discount, pct) : { discount: 0, taxReduction: 0 };
+  // PRA: the service and delivery charges are taxable, and the sale stores its real tax
+  const praExtras = praOn
+    ? extraTaxOnCharges({
+        subtotal: (b.items as { price?: unknown; qty?: unknown }[]).reduce((t, i) => t + (Number(i.price) || 0) * (Number(i.qty) || 0), 0),
+        discount,
+        serviceCharge: cleanMoney(b.serviceCharge),
+        deliveryCharge: b.orderType === "delivery" ? cleanMoney(b.deliveryCharge) : 0,
+        pct,
+      })
+    : null;
   const [done] = await Promise.all([
     applySaleExtras(
       admin,
@@ -147,16 +170,24 @@ export async function POST(req: Request) {
         discountPercent: b.discountPercent,
         orderNote: b.orderNote,
         itemNotes: b.itemNotes,
+        ...(praExtras ? { extraTax: praExtras.extraTax, tax: praExtras.tax } : {}),
       },
       paid
     ),
     applyCustomerUpdate(admin, session.restaurantId, b.customerId, b.customerUpdate),
   ]);
+
+  // PRA: a fully paid sale is reported right away so the receipt can carry the PRA invoice number + QR
+  const pra = praOn && done.saleId && done.status === "completed" ? await fiscalizeSale(admin, session.restaurantId, done.saleId, { timeoutMs: 8000 }) : null;
   return NextResponse.json({
     success: true,
     orderNo: done.orderNo,
     total: done.total,
     status: done.status,
     balance: done.balance,
+    saleId: done.saleId,
+    praInvoiceNo: pra?.invoiceNo ?? null,
+    praStatus: pra?.status ?? null,
+    praError: pra?.status === "failed" ? pra.error : undefined,
   });
 }

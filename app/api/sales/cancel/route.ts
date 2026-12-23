@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
+import { praLock } from "@/lib/pra/fiscalize";
 
 /** See cancel_sale() in migration 0010 — restores recipe-linked inventory and removes the
  *  linked accounts income entry, mirroring the prototype's cancelOrder(). */
@@ -24,6 +25,8 @@ export async function POST(req: Request) {
     .maybeSingle();
   if (!sale) return NextResponse.json({ error: "Order not found" }, { status: 404 });
   if (sale.status === "cancelled") return NextResponse.json({ error: "This order is already cancelled" }, { status: 409 });
+  const locked = await praLock(admin, session.restaurantId, saleId);
+  if (locked) return NextResponse.json({ error: locked, code: "pra_locked" }, { status: 409 });
 
   // Where in the kitchen the order was when it was cancelled: Active (New), Preparing or Completed.
   const stage = sale.kitchen_status === "Completed" ? "completed" : sale.kitchen_status === "Preparing" ? "preparing" : "active";

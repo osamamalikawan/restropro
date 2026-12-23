@@ -67,12 +67,31 @@ export type SaleSnapshot = {
   payments: { method: string; amount: number }[];
   /** Settings -> Receipt templates: "classic" | "modern" | "minimal" | "bold" (default classic). */
   template?: string;
+  /** Settings -> POS controls: print every order item on its own kitchen slip (each one cut separately). */
+  kitchenPerItem?: boolean;
   /** FBR block printed on the invoice when enabled in Settings -> FBR Digital Invoicing. */
   fbr?: { enabled: boolean; ntn: string; strn: string; posId: string } | null;
+  /** PRA e-IMS block: the invoice number PRA gave this sale (null = not received yet) and a QR code to verify it.
+   *  environment "sandbox" marks the receipt as a test. Only set when PRA invoicing is on. */
+  pra?: { invoiceNo: string | null; environment?: string | null } | null;
 };
+
+import { praQrSvg, praQrUrl } from "@/lib/pra/qr";
+
+/** Printed as the last line of every invoice. */
+export const DEVELOPER_CREDIT = "Developed by Osama Malik 03082877001";
 
 const ESC = 0x1b;
 const GS = 0x1d;
+/** PRA block of the browser-print receipt: invoice number + QR (inline SVG). */
+function praHtml(p: SaleSnapshot["pra"]): string {
+  if (!p) return "";
+  const test = p.environment === "sandbox" ? `<div class="c sm"><b>*** TEST INVOICE (SANDBOX) ***</b></div>` : "";
+  if (!p.invoiceNo) return `<hr/><div class="c"><b>PRA Fiscal Invoice</b></div><div class="c sm">PRA invoice number: pending</div>${test}`;
+  const no = p.invoiceNo.replace(/[^\w-]/g, "");
+  return `<hr/><div class="c"><b>PRA Fiscal Invoice</b></div><div class="c sm">PRA Invoice #: ${no}</div><div class="c" style="margin:4px 0">${praQrSvg(p.invoiceNo, 2)}</div><div class="c sm">Scan to verify, or use the PRA Sahulat app</div>${test}`;
+}
+
 const money = (n: number) => n.toLocaleString("en-US");
 const ascii = (s: string) => s.replace(/[^\x20-\x7e]/g, "?"); // thermal code pages choke on Unicode (₨, Urdu…)
 
@@ -209,6 +228,17 @@ class Buf {
     for (const ch of ascii(s)) this.bytes.push(ch.charCodeAt(0));
     return this;
   }
+  /** Native ESC/POS QR code (GS ( k), printed in the current alignment. size = module size in dots (1-8). */
+  qr(data: string, size = 5) {
+    const d = [...ascii(data)].map((c) => c.charCodeAt(0));
+    const n = d.length + 3;
+    this.push([GS, 0x28, 0x6b, 4, 0, 49, 65, 50, 0]); // model 2
+    this.push([GS, 0x28, 0x6b, 3, 0, 49, 67, Math.max(1, Math.min(8, size))]); // module size
+    this.push([GS, 0x28, 0x6b, 3, 0, 49, 69, 49]); // error correction M
+    this.push([GS, 0x28, 0x6b, n & 255, n >> 8, 49, 80, 48, ...d]); // store the data
+    this.push([GS, 0x28, 0x6b, 3, 0, 49, 81, 48]); // print it
+    return this;
+  }
   line(s = "") {
     if (hasUrdu(s)) {
       const img = renderRow(this.dots, this.isBig ? 40 : 26, this.isBold || this.isBig, { text: s, align: this.al });
@@ -302,10 +332,17 @@ function wrap(s: string, width: number): string[] {
 
 /** `label` replaces the "#order no" line (a held ticket has no order number yet: "Table 5", "Takeaway"). */
 export function buildKitchenSlip(s: SaleSnapshot, orderNo: string | number, label?: string): number[] {
+  if (!s.kitchenPerItem || s.items.length < 2) return kitchenTicket(s, orderNo, label);
+  // one complete slip (with its own cut) per item, sent to the printer as a single job
+  return s.items.flatMap((item, i) => kitchenTicket({ ...s, items: [item] }, orderNo, label, `Item ${i + 1} of ${s.items.length}`));
+}
+
+function kitchenTicket(s: SaleSnapshot, orderNo: string | number, label?: string, part?: string): number[] {
   const b = new Buf(colsFor(s.paper), dotsFor(s.paper));
   b.align("center").bold(true).size(true).line("KITCHEN").size(false).bold(false);
   b.bold(true).size(true).line(label || `#${orderNo}`).size(false).bold(false);
   b.line(s.orderTypeLabel).line(new Date().toLocaleString());
+  if (part) b.line(part);
   b.align("left").rule();
   for (const it of s.items) {
     b.bold(true).size(true);
@@ -397,11 +434,27 @@ export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[
     b.line("Verifiable via FBR Tax Asaan app").align("left");
   }
 
+  // ---- PRA e-IMS block (Settings -> PRA invoicing): the real invoice number + a QR code to verify it ----
+  if (s.pra) {
+    rule();
+    b.align("center").bold(true).line("PRA Fiscal Invoice").bold(false);
+    if (s.pra.invoiceNo) {
+      b.line(`PRA Invoice #: ${s.pra.invoiceNo}`).line();
+      b.qr(praQrUrl(s.pra.invoiceNo), 5).line();
+      b.line("Scan to verify, or use the PRA Sahulat app");
+    } else {
+      b.line("PRA invoice number: pending");
+    }
+    if (s.pra.environment === "sandbox") b.bold(true).line("*** TEST INVOICE (SANDBOX) ***").bold(false);
+    b.align("left");
+  }
+
   if (s.footer) {
     if (t === "minimal") b.line();
     else rule();
     b.align("center").line(s.footer);
   }
+  b.align("center").line(DEVELOPER_CREDIT);
   return b.cut().bytes;
 }
 
@@ -414,8 +467,14 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
   const name = (t: string) => `<span dir="auto">${esc2(t)}</span>`;
   const when = new Date().toLocaleString();
   if (action === "kitchen") {
-    const items = s.items.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
-    return receiptPage(s.paper, "Kitchen slip", `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div><hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`);
+    const slip = (list: SaleSnapshot["items"], part = "") => {
+      const items = list.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
+      return `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div>${part ? `<div class="c sm">${part}</div>` : ""}<hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`;
+    };
+    const body = s.kitchenPerItem && s.items.length > 1
+      ? s.items.map((item, i) => `<div style="${i < s.items.length - 1 ? "break-after:page;page-break-after:always" : ""}">${slip([item], `Item ${i + 1} of ${s.items.length}`)}</div>`).join("")
+      : slip(s.items);
+    return receiptPage(s.paper, "Kitchen slip", body);
   }
   const row = (l: string, r: string, bold = false) => `<div class="r${bold ? " b" : ""}"><span>${esc2(l)}</span><span>${esc2(r)}</span></div>`;
   const items = s.items
@@ -427,7 +486,7 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
     ${s.deliveryArea ? row("Area", s.deliveryArea) : ""}${s.deliveryAddress ? `<div class="t">Address: ${esc2(s.deliveryAddress)}</div>` : ""}<hr/>${items}${s.orderNote ? `<div class="t">Note: ${esc2(s.orderNote)}</div>` : ""}<hr/>
     ${row("Subtotal", rs(s.subtotal))}${s.discount ? row("Discount", `- ${rs(s.discount)}`) : ""}${s.delivery ? row("Delivery", rs(s.delivery)) : ""}${s.serviceCharge ? row(s.serviceLabel || "Service charge", rs(s.serviceCharge)) : ""}${s.tax ? row(s.taxLabel || "Tax", rs(s.tax)) : ""}${s.fee ? row("FBR fee", rs(s.fee)) : ""}
     <hr/>${row("TOTAL", rs(s.total), true)}${s.payments.length ? `<hr/>${s.payments.map((p) => row(p.method, rs(p.amount))).join("")}` : ""}
-    ${s.fbr?.enabled ? `<hr/><div class="c sm">NTN ${esc2(s.fbr.ntn)} · STRN ${esc2(s.fbr.strn)} · POS ${esc2(s.fbr.posId)}</div>` : ""}${s.footer ? `<hr/><div class="c">${esc2(s.footer)}</div>` : ""}`;
+    ${s.fbr?.enabled ? `<hr/><div class="c sm">NTN ${esc2(s.fbr.ntn)} · STRN ${esc2(s.fbr.strn)} · POS ${esc2(s.fbr.posId)}</div>` : ""}${praHtml(s.pra)}${s.footer ? `<hr/><div class="c">${esc2(s.footer)}</div>` : ""}<div class="c sm">${DEVELOPER_CREDIT}</div>`;
   return receiptPage(s.paper, `Invoice ${orderNo}`, body);
 }
 

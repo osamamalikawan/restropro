@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
+import { fiscalizeSale } from "@/lib/pra/fiscalize";
 
 /** Adds a payment to an existing unpaid sale — see collect_sale_payment() in migration
  *  0010, which flips the sale to 'completed' once the balance reaches zero. */
@@ -57,5 +58,14 @@ export async function POST(req: Request) {
     last = Array.isArray(data) ? data[0] : data;
     done.push(`${p.method} ${p.amount}`);
   }
-  return NextResponse.json({ success: true, status: last?.new_status, balance: last?.balance });
+  // PRA: the order is fully paid now, so it can be reported
+  const pra = last?.new_status === "completed" ? await fiscalizeSale(admin, session.restaurantId, saleId, { timeoutMs: 8000 }) : null;
+  return NextResponse.json({
+    success: true,
+    status: last?.new_status,
+    balance: last?.balance,
+    praInvoiceNo: pra?.invoiceNo ?? null,
+    praStatus: pra?.status ?? null,
+    praError: pra?.status === "failed" ? pra.error : undefined,
+  });
 }

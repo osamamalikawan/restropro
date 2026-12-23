@@ -12,6 +12,10 @@ export type SaleExtras = {
   discountPercent?: unknown;
   /** tax that create_sale() charged on the discounted part; taken off the total again */
   taxReduction?: unknown;
+  /** PRA invoicing: tax on the service + delivery charges (create_sale() only taxes the items) */
+  extraTax?: unknown;
+  /** PRA invoicing: the sale's final tax, stored on the sale (create_sale() knows nothing of the discount or the charges) */
+  tax?: unknown;
   orderNote?: unknown;
   itemNotes?: unknown;
   /** set for sales made on a desktop device: D<deviceNo>-<seq> */
@@ -55,9 +59,11 @@ export async function applySaleExtras(
   const orderNote = cleanText(extras.orderNote, 500);
   const itemNotes = cleanItemNotes(extras.itemNotes);
   const displayId = extras.displayId ?? null;
-  const net = serviceCharge + fbrFee - discount - taxReduction;
+  const extraTax = Math.round(Number(extras.extraTax) || 0);
+  const taxOverride = extras.tax === undefined || extras.tax === null ? null : Math.round(Number(extras.tax) || 0);
+  const net = serviceCharge + fbrFee - discount - taxReduction + extraTax;
 
-  const hasMeta = !!(orderNote || itemNotes.length || displayId || discount > 0);
+  const hasMeta = !!(orderNote || itemNotes.length || displayId || discount > 0 || taxOverride !== null);
   let saleId: string | null = null;
   if (base.orderNo != null && base.orderNo !== "") {
     const { data: row } = await admin
@@ -74,7 +80,7 @@ export async function applySaleExtras(
 
   const total = Math.max(0, Math.round((Number(base.total) + net) * 100) / 100);
   const status = base.status === "cancelled" ? base.status : paid + 0.005 >= total ? base.status : "unpaid";
-  const core = { total, status };
+  const core = taxOverride !== null ? { total, status, tax: taxOverride } : { total, status };
   const charges = { service_charge: serviceCharge, fbr_fee: fbrFee };
   const meta = {
     discount_amount: discount,

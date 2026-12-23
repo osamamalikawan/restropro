@@ -13,6 +13,7 @@ type Settings = {
   card_tax_rate: number;
   pos_show_kitchen_print: boolean;
   pos_show_print_invoice: boolean;
+  kitchen_slip_per_item?: boolean;
   printer_name: string | null;
   paper_width: string;
   connection: string;
@@ -26,6 +27,9 @@ type Settings = {
   fbr_api_token: string | null;
   fbr_environment: string;
   fbr_fee: number;
+  pra_enabled?: boolean;
+  pra_environment?: string;
+  pra_pct_code?: string;
   receipt_template: string;
   show_discount?: boolean;
   pos_price_editable?: boolean;
@@ -528,6 +532,7 @@ export function SettingsClient({
                       cardTaxRate: s.card_tax_rate,
                       posShowKitchenPrint: s.pos_show_kitchen_print,
                       posShowPrintInvoice: s.pos_show_print_invoice,
+                      kitchenSlipPerItem: s.kitchen_slip_per_item === true,
                       showDiscount: s.show_discount !== false,
                       posPriceEditable: s.pos_price_editable === true,
                       posQtyEditable: s.pos_qty_editable !== false,
@@ -554,6 +559,7 @@ export function SettingsClient({
             </p>
             <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
             <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
+            <ToggleRow label="Separate kitchen slip for each item" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
             <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
             <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
             <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
@@ -768,6 +774,52 @@ export function SettingsClient({
             </div>
           </Panel>
         </div>
+
+        {/* PRA e-IMS invoicing (Punjab Revenue Authority) */}
+        <div id="pra" className="scroll-mt-20 md:col-span-2">
+          <Panel
+            title="PRA Invoicing (Punjab)"
+            subtitle="Punjab Revenue Authority e-IMS: every paid sale is sent to PRA and the receipt shows the PRA invoice number and QR"
+            loading={savingSection === "pra"}
+            headerRight={<Switch on={s.pra_enabled === true} onChange={(v) => set("pra_enabled", v)} title="Enable PRA invoicing" />}
+            footer={
+              <SaveButton
+                loading={savingSection === "pra"}
+                onClick={() =>
+                  save(
+                    "pra",
+                    { praEnabled: s.pra_enabled === true, praEnvironment: s.pra_environment ?? "sandbox", praPctCode: s.pra_pct_code ?? "98012000" },
+                    s.pra_enabled ? "PRA invoicing is on" : "PRA invoicing is off"
+                  )
+                }
+              >
+                Save PRA settings
+              </SaveButton>
+            }
+          >
+            <div className="grid md:grid-cols-3 gap-3">
+              <Field label="Environment">
+                <select value={s.pra_environment ?? "sandbox"} onChange={(e) => set("pra_environment", e.target.value)} className="input">
+                  <option value="sandbox">Sandbox (testing)</option>
+                  <option value="production">Production (live)</option>
+                </select>
+              </Field>
+              <Field label="PCT / HS code (8 digits)">
+                <input value={s.pra_pct_code ?? "98012000"} onChange={(e) => set("pra_pct_code", e.target.value.replace(/\D/g, "").slice(0, 8))} placeholder="98012000" className="input" />
+              </Field>
+              <p className="text-xs text-ink-faint md:pt-6">9801.2000 (restaurant services) is entered as 98012000, without the dot.</p>
+            </div>
+            <ul className="mt-3 list-disc pl-5 text-xs text-ink-faint space-y-1">
+              <li>With PRA on, the service charge and the delivery charge are taxed too, and they appear on the PRA invoice as their own lines.</li>
+              <li>Card, wallet (JazzCash, Easypaisa...) and QR payments use the Card tax rate; cash, cheque and bank transfer use the Cash tax rate. Set them in the Restaurant profile panel (Punjab: 8% digital, 16% other).</li>
+              <li>Switch FBR Digital Invoicing off for a restaurant that reports to PRA.</li>
+              <li>Each till (every desktop device, and the browser) is set up on its own device in the box below.</li>
+              <li>Production needs PRA to whitelist your server&apos;s IP address first (email eims@pra.punjab.gov.pk).</li>
+              <li>Orders already reported to PRA live cannot be edited or cancelled here yet (PRA needs a credit invoice for that).</li>
+            </ul>
+            <PraTills environment={s.pra_environment ?? "sandbox"} />
+          </Panel>
+        </div>
           </>
         )}
       </div>
@@ -896,5 +948,123 @@ function SaveButton({ onClick, children, loading = false }: { onClick: () => voi
       {loading && <Spinner size={14} />}
       {children}
     </button>
+  );
+}
+
+type PraTill = { kind: "web" | "device"; label: string; posId: string; hasToken: boolean; tokenHint: string };
+
+/** PRA POS ID + access token for THIS device's till. Every device (each desktop till, and the browser) is set up on
+ *  its own: open Settings on that device. The token is write-only, it is never shown again. */
+function PraTills({ environment }: { environment: string }) {
+  const [till, setTill] = useState<PraTill | null | undefined>(undefined);
+  const [posId, setPosId] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [retryNote, setRetryNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const field = "w-full rounded-lg border border-line bg-raised px-3 py-2 text-sm text-ink-strong";
+
+  async function load() {
+    const res = await fetch("/api/pra/tills");
+    const d = await res.json().catch(() => ({}));
+    setTill(res.ok ? (d.till as PraTill) : null);
+    if (!res.ok) setNote({ text: d.error || "Could not load this till", error: true });
+  }
+  useEffect(() => {
+    load();
+  }, []);
+
+  async function saveTill() {
+    setBusy("save");
+    const res = await fetch("/api/pra/tills", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ posId: posId ?? till?.posId ?? "", token: token || undefined }),
+    });
+    const d = await res.json().catch(() => ({}));
+    setBusy(null);
+    if (!res.ok) return setNote({ text: d.error || "Could not save", error: true });
+    setPosId(null);
+    setToken("");
+    await load();
+    setNote({ text: "Saved for this device" });
+  }
+
+  async function testTill() {
+    setBusy("test");
+    const res = await fetch("/api/pra/test", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const d = await res.json().catch(() => ({}));
+    setBusy(null);
+    setNote(d.ok ? { text: `PRA's sandbox accepted a test invoice: ${d.invoiceNumber}` } : { text: d.error || "The test invoice failed", error: true });
+  }
+
+  async function retryWaiting() {
+    setBusy("retry");
+    const res = await fetch("/api/pra/retry", { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    setBusy(null);
+    if (!res.ok) return setRetryNote({ text: d.error || "Could not send", error: true });
+    setRetryNote({
+      text: `Sent ${d.sent ?? 0}, failed ${d.failed ?? 0}${d.left ? `, ${d.left} more waiting (press again)` : ""}${d.lastError ? `. Last error: ${d.lastError}` : ""}`,
+      error: (d.failed ?? 0) > 0,
+    });
+  }
+
+  return (
+    <div className="mt-5 border-t border-line pt-4">
+      <h4 className="text-sm font-semibold">POS ID and access token for this device</h4>
+      <p className="text-xs text-ink-faint mb-3">
+        Every till has its own POS ID from the PRA portal (Registration, POS Client Registration, POS Details; for testing use Generate Test POS IDs). The token is shown there next to the POS ID.
+        Set this up on each device separately: open Settings on that desktop till, or in the browser for the web till. Tokens are stored on the server and never shown again.
+        {environment === "sandbox" ? " In Sandbox the PRA test token is used if you leave the token empty." : ""}
+      </p>
+      {till === undefined ? (
+        <p className="text-xs text-ink-faint">Loading…</p>
+      ) : till === null ? (
+        note && <p className="text-xs text-crimson-400">{note.text}</p>
+      ) : (
+        <div className="rounded-xl border border-line bg-raised/40 p-3">
+          <div className="mb-2 text-sm font-semibold">{till.label}</div>
+          <div className="grid md:grid-cols-[1fr_1.4fr_auto] gap-2 items-end">
+            <label className="text-xs text-ink-faint">
+              POS ID
+              <input value={posId ?? till.posId} onChange={(ev) => setPosId(ev.target.value.replace(/\D/g, "").slice(0, 15))} placeholder="e.g. 158123" inputMode="numeric" className={field + " mt-1"} />
+            </label>
+            <label className="text-xs text-ink-faint">
+              Access token
+              <input
+                type="password"
+                value={token}
+                onChange={(ev) => setToken(ev.target.value)}
+                placeholder={till.hasToken ? `Saved ${till.tokenHint} (type to replace)` : "Paste the token"}
+                autoComplete="off"
+                className={field + " mt-1"}
+              />
+            </label>
+            <div className="flex gap-2">
+              <button onClick={saveTill} disabled={busy !== null} className="rounded-lg bg-chili-500 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {busy === "save" ? "Saving…" : "Save"}
+              </button>
+              <button
+                onClick={testTill}
+                disabled={busy !== null || environment !== "sandbox"}
+                title={environment !== "sandbox" ? "Test invoices are only sent in Sandbox" : "Send one Rs 100 test invoice to PRA's sandbox"}
+                className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                {busy === "test" ? "Sending…" : "Send test"}
+              </button>
+            </div>
+          </div>
+          {note && <p className={`mt-2 text-xs ${note.error ? "text-crimson-400" : "text-basil-400"}`}>{note.text}</p>}
+        </div>
+      )}
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button onClick={retryWaiting} disabled={busy !== null} className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold disabled:opacity-50">
+          {busy === "retry" ? "Sending…" : "Send waiting invoices"}
+        </button>
+        <span className="text-xs text-ink-faint">Sends paid orders of the last 7 days that PRA has not confirmed yet (offline sales, or a failed attempt).</span>
+        {retryNote && <span className={`text-xs ${retryNote.error ? "text-crimson-400" : "text-basil-400"}`}>{retryNote.text}</span>}
+      </div>
+    </div>
   );
 }

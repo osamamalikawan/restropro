@@ -3,6 +3,7 @@ import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
 import { applyPosEdit } from "@/lib/sales/edit";
+import { fiscalizeSale, praLock } from "@/lib/pra/fiscalize";
 
 /** See edit_sale() migration — restores stock for the original line items, applies the new
  *  item list, deducts stock again, and recomputes subtotal/tax/total + the linked accounts
@@ -37,6 +38,9 @@ export async function POST(req: Request) {
 
   const admin = createAdminClient();
 
+  const locked = await praLock(admin, session.restaurantId, saleId);
+  if (locked) return NextResponse.json({ error: locked, code: "pra_locked" }, { status: 409 });
+
   const { data: settings } = await admin
     .from("restaurant_settings")
     .select("tax_rate")
@@ -58,5 +62,12 @@ export async function POST(req: Request) {
     if (failed) return NextResponse.json({ error: failed }, { status: 400 });
   }
 
-  return NextResponse.json({ success: true, sale: data?.[0] ?? null });
+  // PRA: an order edited in the POS that is now fully paid and was never reported gets reported now
+  const pra = pos ? await fiscalizeSale(admin, session.restaurantId, saleId, { timeoutMs: 8000 }) : null;
+  return NextResponse.json({
+    success: true,
+    sale: data?.[0] ?? null,
+    praInvoiceNo: pra?.invoiceNo ?? null,
+    praStatus: pra?.status ?? null,
+  });
 }
