@@ -4,19 +4,13 @@
  *  so swapping templates is just swapping which component renders — this is also what actual
  *  POS printing would import later (only the paper-width/monospace framing is preview-only).
  *
- *  FBR integration (Federal Board of Revenue e-invoicing, Pakistan) is not a 5th template —
- *  it's an overlay every template renders when `settings.fbr_enabled` is on: an invoice
- *  number, NTN/STRN, and a verification QR block. Off, the receipt prints without any of it.
+ *  Every template shows the PRA tax invoice block; printed receipts include it when PRA invoicing is on.
  */
 
 export type ReceiptRestaurant = { name: string; address: string | null; phone: string | null };
 export type ReceiptSettings = {
   receipt_header: string | null;
   receipt_footer: string | null;
-  fbr_enabled: boolean;
-  fbr_ntn: string | null;
-  fbr_strn: string | null;
-  fbr_pos_id: string | null;
 };
 export type ReceiptLine = { name: string; qty: number; price: number };
 export type ReceiptSale = {
@@ -57,7 +51,7 @@ function money(n: number) {
 }
 
 /** Placeholder QR — a deterministic pixel grid, not a real scannable code. Good enough to
- *  show where FBR's verification QR will sit on the printed receipt. */
+ *  show where PRA's verification QR will sit on the printed receipt. */
 function QrPlaceholder({ dark = false }: { dark?: boolean }) {
   const cells = Array.from({ length: 49 }, (_, i) => (i * 7) % 11 < 5 || i % 13 === 0);
   return (
@@ -72,18 +66,15 @@ function QrPlaceholder({ dark = false }: { dark?: boolean }) {
   );
 }
 
-function FbrBlockClassic({ settings, sale }: { settings: ReceiptSettings; sale: ReceiptSale }) {
-  if (!settings.fbr_enabled) return null;
+function PraBlock({ sale }: { sale: ReceiptSale }) {
   return (
-    <div className="mt-2 pt-2 border-t border-dashed border-black/40 flex items-center gap-2 text-[10px] leading-tight">
+    <div className="mt-2 pt-2 border-t border-dashed border-black/40 flex items-center gap-2 text-[10px] leading-tight text-black">
       <QrPlaceholder />
       <div className="flex-1">
-        <div className="font-bold">FBR Digital Invoice</div>
-        <div>Invoice #: FBR-{sale.orderNo}-2026</div>
-        <div>NTN: {settings.fbr_ntn || "—"}</div>
-        <div>STRN: {settings.fbr_strn || "—"}</div>
-        <div>POS ID: {settings.fbr_pos_id || "—"}</div>
-        <div className="opacity-70">Verifiable via FBR Tax Asaan app</div>
+        <div className="font-bold">PRA Tax Invoice</div>
+        <div>PRA Invoice #: (issued by PRA)</div>
+        <div>Order #{sale.orderNo}</div>
+        <div className="opacity-70">Verify with the QR code</div>
       </div>
     </div>
   );
@@ -145,7 +136,7 @@ export function ClassicReceipt({ restaurant, settings, sale }: { restaurant: Rec
         <span>Paid via</span>
         <span>{sale.paymentMethod}</span>
       </div>
-      <FbrBlockClassic settings={settings} sale={sale} />
+      <PraBlock sale={sale} />
       {settings.receipt_footer && <div className="text-center mt-3">{settings.receipt_footer}</div>}
       <div className="text-center mt-2">Thank you, come again!</div>
       <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
@@ -201,16 +192,7 @@ export function ModernReceipt({ restaurant, settings, sale }: { restaurant: Rece
         <div className="mt-2 text-[10px] text-center" style={{ color: "#777" }}>
           Paid via {sale.paymentMethod}
         </div>
-        {settings.fbr_enabled && (
-          <div className="mt-3 rounded-lg border border-black/10 p-2.5 flex items-center gap-2.5">
-            <QrPlaceholder />
-            <div className="text-[9.5px] leading-tight" style={{ color: "#555" }}>
-              <div className="font-bold text-black">FBR e-Invoice</div>
-              <div>#FBR-{sale.orderNo}-2026 · NTN {settings.fbr_ntn || "—"}</div>
-              <div>STRN {settings.fbr_strn || "—"} · POS {settings.fbr_pos_id || "—"}</div>
-            </div>
-          </div>
-        )}
+        <PraBlock sale={sale} />
         {settings.receipt_footer && (
           <div className="text-center mt-3 text-[10px]" style={{ color: "#777" }}>
             {settings.receipt_footer}
@@ -258,15 +240,7 @@ export function MinimalReceipt({ restaurant, settings, sale }: { restaurant: Rec
       <div className="text-center mt-5 text-[9.5px]" style={{ color: "#999" }}>
         {sale.cashier} · {sale.paymentMethod}
       </div>
-      {settings.fbr_enabled && (
-        <div className="mt-4 pt-3 flex flex-col items-center gap-2" style={{ borderTop: "1px solid #eee" }}>
-          <QrPlaceholder />
-          <div className="text-[9px] text-center" style={{ color: "#999" }}>
-            FBR e-Invoice #{sale.orderNo}-2026<br />
-            NTN {settings.fbr_ntn || "—"} · STRN {settings.fbr_strn || "—"}
-          </div>
-        </div>
-      )}
+      <PraBlock sale={sale} />
       {settings.receipt_footer && (
         <div className="text-center mt-4 text-[9.5px] italic" style={{ color: "#999" }}>
           {settings.receipt_footer}
@@ -315,16 +289,7 @@ export function BoldReceipt({ restaurant, settings, sale }: { restaurant: Receip
         <div className="mt-2 text-[10px] opacity-70 text-center">
           {sale.cashier} · Paid via {sale.paymentMethod}
         </div>
-        {settings.fbr_enabled && (
-          <div className="mt-4 rounded-lg p-2.5 flex items-center gap-2.5" style={{ background: "rgba(255,255,255,0.08)" }}>
-            <QrPlaceholder dark />
-            <div className="text-[9.5px] leading-tight opacity-90">
-              <div className="font-bold">FBR e-INVOICE</div>
-              <div>#{sale.orderNo}-2026 · NTN {settings.fbr_ntn || "—"}</div>
-              <div>STRN {settings.fbr_strn || "—"}</div>
-            </div>
-          </div>
-        )}
+        <PraBlock sale={sale} />
         {settings.receipt_footer && <div className="text-center mt-4 text-[10px] opacity-60">{settings.receipt_footer}</div>}
         <div className="text-center mt-2 text-[9.5px]">Developed by Osama Malik 03082877001</div>
       </div>

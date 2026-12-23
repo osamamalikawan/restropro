@@ -127,7 +127,7 @@ export function OrderDetailsDialog({ sale, onClose }: { sale: DetailSale | null;
             {Number(sale.delivery_charge) > 0 && <Line label="Delivery" value={fmtMoney(sale.delivery_charge ?? 0)} />}
             {Number(sale.service_charge) > 0 && <Line label="Service charge" value={fmtMoney(sale.service_charge ?? 0)} />}
             {Number(sale.tax) > 0 && <Line label="Tax" value={fmtMoney(sale.tax ?? 0)} />}
-            {Number(sale.fbr_fee) > 0 && <Line label="FBR fee" value={fmtMoney(sale.fbr_fee ?? 0)} />}
+            {Number(sale.fbr_fee) > 0 && <Line label="Fee" value={fmtMoney(sale.fbr_fee ?? 0)} />}
             <div className="border-t border-line pt-1.5">
               <Line label="Total" value={fmtMoney(total)} bold />
             </div>

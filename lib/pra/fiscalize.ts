@@ -1,3 +1,4 @@
+import { applyDevicePra } from "./device";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { postToPra, type PraEnvironment } from "./client";
 import { buildPraInvoice, validateInput } from "./payload";
@@ -29,7 +30,8 @@ const env = (v: unknown): PraEnvironment => (v === "production" ? "production" :
  *  the sale (pra_status / pra_invoice_no / pra_error) so a failed one can be retried later. */
 export async function fiscalizeSale(admin: SupabaseClient, restaurantId: string, saleId: string, opts: { timeoutMs?: number } = {}): Promise<FiscalOutcome> {
   const { data: st } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle();
-  const s = (st ?? {}) as Settings;
+  const { data: till } = await admin.from("sales").select("device_id").eq("id", saleId).eq("restaurant_id", restaurantId).maybeSingle();
+  const s = await applyDevicePra(admin, (st ?? {}) as Settings, till?.device_id);
   if (s.pra_enabled !== true) return { status: "skipped", invoiceNo: null };
   const environment = env(s.pra_environment);
 
@@ -160,7 +162,7 @@ export async function fiscalizeOpen(admin: SupabaseClient, restaurantId: string,
 /** A tiny sandbox invoice (1 item, Rs 100) so a till's POS ID and token can be checked without ringing up a sale. */
 export async function sendTestInvoice(admin: SupabaseClient, restaurantId: string, deviceId: string | null) {
   const { data: st } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle();
-  const s = (st ?? {}) as Settings;
+  const s = await applyDevicePra(admin, (st ?? {}) as Settings, deviceId);
   if (env(s.pra_environment) !== "sandbox") return { ok: false as const, error: "Test invoices are only sent while the environment is Sandbox." };
   let posId = s.pra_pos_id ?? "";
   let token = s.pra_access_token ?? "";

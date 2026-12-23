@@ -60,13 +60,6 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
   autoPrint: "auto_print",
   receiptHeader: "receipt_header",
   receiptFooter: "receipt_footer",
-  fbrEnabled: "fbr_enabled",
-  fbrNtn: "fbr_ntn",
-  fbrStrn: "fbr_strn",
-  fbrPosId: "fbr_pos_id",
-  fbrApiToken: "fbr_api_token",
-  fbrEnvironment: "fbr_environment",
-  fbrFee: "fbr_fee",
   receiptTemplate: "receipt_template",
   showDiscount: "show_discount",
   posPriceEditable: "pos_price_editable",
@@ -80,7 +73,7 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
 
 /**
  * Partial update — the Settings page has four independent "Save …" buttons (profile, POS
- * controls, printer/receipt, FBR), each posting only the fields in its own panel, so this
+ * controls, printer/receipt, PRA), each posting only the fields in its own panel, so this
  * only touches the columns actually present in the body rather than requiring the whole form.
  */
 export async function POST(req: Request) {

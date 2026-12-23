@@ -1,4 +1,5 @@
 "use client";
+import { withDevice } from "@/lib/device-settings";
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useRouter } from "next/navigation";
@@ -87,7 +88,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
   const [error, setError] = useState("");
   const [paper, setPaper] = useState("80");
   // receipt details for printing an invoice from here (same source the POS uses)
-  const [receipt, setReceipt] = useState({ name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null as SaleSnapshot["fbr"], kitchenPerItem: false });
+  const [receipt, setReceipt] = useState({ name: "", address: "", phone: "", header: "", footer: "", template: "classic", kitchenPerItem: false });
   const [areaNames, setAreaNames] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -244,7 +245,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       .then((r) => r.json())
       .then((d) => {
         if (d.settings?.paper_width) setPaper(String(d.settings.paper_width));
-        const st = d.settings ?? {};
+        const st = withDevice(d.settings ?? {});
         setReceipt({
           name: d.restaurant?.name ?? "",
           address: d.restaurant?.address ?? "",
@@ -253,7 +254,6 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
           footer: st.receipt_footer ?? "",
           template: String(st.receipt_template ?? "classic"),
           kitchenPerItem: st.kitchen_slip_per_item === true,
-          fbr: st.fbr_enabled ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" } : null,
         });
       })
       .catch(() => {});
@@ -401,14 +401,13 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       delivery: Number(s.delivery_charge) || 0,
       taxLabel: "Tax",
       tax: Number(s.tax) || 0,
-      fee: Number(s.fbr_fee) || 0,
+      fee: 0,
       serviceCharge: Number(s.service_charge) || 0,
       serviceLabel: "Service charge",
       total: Number(s.total) || 0,
       payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
       template: receipt.template,
       kitchenPerItem: receipt.kitchenPerItem,
-      fbr: receipt.fbr,
     };
     try {
       await printSale(invoice ? "invoice" : "kitchen", snap, s.display_id ?? s.order_no);
@@ -444,7 +443,6 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       payments: [],
       template: receipt.template,
       kitchenPerItem: receipt.kitchenPerItem,
-      fbr: null,
     };
     try {
       await printSale("kitchen", snap, "HELD", label);

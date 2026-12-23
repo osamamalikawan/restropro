@@ -1,3 +1,4 @@
+import { applyDevicePra } from "@/lib/pra/device";
 import { NextResponse } from "next/server";
 import { requireDevice } from "@/lib/auth/require-device";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -76,6 +77,7 @@ export async function GET(req: Request) {
 
   // This device's number (D<n>-0001 order ids). Absent until migration 0017 is applied.
   const { data: devRow } = await admin.from("devices").select("device_no").eq("id", auth.device.deviceId).maybeSingle();
+  settings = await applyDevicePra(admin, settings, auth.device.deviceId);
 
   return NextResponse.json({
     serverTime: new Date().toISOString(),

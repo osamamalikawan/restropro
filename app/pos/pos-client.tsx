@@ -1,4 +1,5 @@
 "use client";
+import { withDevice } from "@/lib/device-settings";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import Link from "next/link";
@@ -56,10 +57,8 @@ type PayRow = { id: number; method: string; amount: string };
 type PosSettings = {
   cashTaxRate: number; // percent
   cardTaxRate: number; // percent
-  fbrFee: number; // 0 unless FBR is enabled
   serviceChargeRate: number; // percent, applied to dine-in orders (Settings -> Default dine-in service charge)
   receiptTemplate: string; // classic | modern | minimal | bold
-  fbr: { enabled: boolean; ntn: string; strn: string; posId: string } | null;
   showKitchenPrint: boolean;
   kitchenPerItem: boolean; // Settings -> POS controls -> separate kitchen slip per item
   showPrintInvoice: boolean;
@@ -172,10 +171,8 @@ export function PosClient({
   const [settings, setSettings] = useState<PosSettings>({
     cashTaxRate: 5,
     cardTaxRate: 5,
-    fbrFee: 0,
     serviceChargeRate: 0,
     receiptTemplate: "classic",
-    fbr: null,
     showKitchenPrint: true,
     kitchenPerItem: false,
     showPrintInvoice: true,
@@ -301,17 +298,13 @@ export function PosClient({
     const loadSettings = () =>
       getSettings().then((d) => {
         if (cancelled) return;
-        const st = d.settings ?? {};
+        const st = withDevice(d.settings ?? {});
         const legacy = st.tax_rate != null ? Number(st.tax_rate) : 5; // older tenants only have a single tax_rate
         setSettings({
           cashTaxRate: st.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy,
           cardTaxRate: st.card_tax_rate != null ? Number(st.card_tax_rate) : legacy,
-          fbrFee: st.fbr_enabled ? Number(st.fbr_fee) || 0 : 0,
           serviceChargeRate: Number(st.service_charge_rate) || 0,
           receiptTemplate: String(st.receipt_template ?? "classic"),
-          fbr: st.fbr_enabled
-            ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" }
-            : null,
           showKitchenPrint: st.pos_show_kitchen_print !== false,
           kitchenPerItem: st.kitchen_slip_per_item === true,
           showPrintInvoice: st.pos_show_print_invoice !== false,
@@ -525,7 +518,7 @@ export function PosClient({
       : Math.min(Math.round(discountRaw), subtotal);
   const discountPercent = subtotal > 0 ? Math.round((discount / subtotal) * 10000) / 100 : 0;
   const taxable = subtotal - discount;
-  const fee = settings.fbrFee;
+  const fee = 0;
   // Default dine-in service charge (Settings -> Restaurant profile), on the discounted item subtotal.
   const serviceCharge = orderType === "dine_in" ? Math.round((taxable * settings.serviceChargeRate) / 100) : 0;
   const serviceLabel = `Service charge (${settings.serviceChargeRate}%)`;
@@ -717,7 +710,6 @@ export function PosClient({
             tableId: tableId || null,
             areaId: areaId || null,
             serviceCharge,
-            fbrFee: fee,
             discount,
             orderNote: orderNote.trim(),
             itemNotes: cart.filter((l) => l.note).map((l) => ({ productId: l.productId, name: l.name, note: l.note })),
@@ -779,7 +771,6 @@ export function PosClient({
       payments,
       template: settings.receiptTemplate,
       kitchenPerItem: settings.kitchenPerItem,
-      fbr: settings.fbr,
     };
     setSubmitting(true);
     setPendingAction(action);
@@ -810,7 +801,6 @@ export function PosClient({
         customerPhone: selectedCustomer ? undefined : custPhone.trim() || undefined,
         customerAddress: custAddress.trim() || undefined,
         serviceCharge,
-        fbrFee: fee,
         customerUpdate,
         discount,
         discountPercent,
@@ -961,13 +951,12 @@ export function PosClient({
       delivery: Number(s.delivery_charge) || 0,
       taxLabel: "Tax",
       tax: Number(s.tax) || 0,
-      fee: Number(s.fbr_fee) || 0,
+      fee: 0,
       serviceCharge: Number(s.service_charge) || 0,
       serviceLabel: "Service charge",
       total: Number(s.total) || 0,
       payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
       template: settings.receiptTemplate,
-      fbr: settings.fbr,
       pra: settings.praEnabled ? { invoiceNo: s.pra_invoice_no ?? null, environment: s.pra_invoice_no ? s.pra_environment ?? settings.praEnvironment : settings.praEnvironment } : null,
     };
     try {
@@ -1107,7 +1096,7 @@ export function PosClient({
                     </div>
                     {fee > 0 && (
                       <div className="flex justify-between text-ink-mid">
-                        <span>FBR invoicing fee</span>
+                        <span>Fee</span>
                         <span>Rs {fmt(fee)}</span>
                       </div>
                     )}

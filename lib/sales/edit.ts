@@ -1,3 +1,4 @@
+import { applyDevicePra } from "@/lib/pra/device";
 import { computeBill } from "@/lib/sales/bill";
 import { praTaxPct } from "@/lib/pra/payment";
 import { isCashMethod } from "@/lib/payment-class";
@@ -35,11 +36,12 @@ export async function applyPosEdit(
   const orderType = ["dine_in", "takeaway", "delivery"].includes(pos.orderType ?? "") ? pos.orderType! : null;
   if (!orderType) return "Invalid order type";
 
-  const [{ data: sale }, { data: st }] = await Promise.all([
-    admin.from("sales").select("id, status, sale_payments(method, amount)").eq("id", saleId).eq("restaurant_id", restaurantId).maybeSingle(),
+  const [{ data: sale }, { data: base }] = await Promise.all([
+    admin.from("sales").select("id, status, device_id, sale_payments(method, amount)").eq("id", saleId).eq("restaurant_id", restaurantId).maybeSingle(),
     admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).single(),
   ]);
   if (!sale) return "Order not found";
+  const st = await applyDevicePra(admin, base, (sale as { device_id?: string | null }).device_id);
   const payments = ((sale as { sale_payments?: { method: string; amount: number }[] }).sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 }));
 
   // tax rate: the cash or card rate of the method that carried the most money (same rule as checkout)

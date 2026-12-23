@@ -1,3 +1,4 @@
+import { withDevice } from "@/lib/device-settings";
 import { printSale, type SaleSnapshot } from "@/lib/posPrint";
 
 /** The parts of a sale (as /api/sales returns them) that an invoice needs. */
@@ -28,7 +29,7 @@ const TYPE_LABEL: Record<string, string> = { dine_in: "Dine in", takeaway: "Take
 
 type Ctx = {
   paper: string;
-  receipt: { name: string; address: string; phone: string; header: string; footer: string; template: string; fbr: SaleSnapshot["fbr"]; praOn: boolean; praEnv: string; kitchenPerItem: boolean };
+  receipt: { name: string; address: string; phone: string; header: string; footer: string; template: string; praOn: boolean; praEnv: string; kitchenPerItem: boolean };
   areaNames: Record<string, string>;
 };
 let cache: { at: number; ctx: Ctx } | null = null;
@@ -36,10 +37,10 @@ let cache: { at: number; ctx: Ctx } | null = null;
 /** Restaurant details, paper size and delivery area names, read once a minute. */
 export async function getReceiptContext(): Promise<Ctx> {
   if (cache && Date.now() - cache.at < 60_000) return cache.ctx;
-  const ctx: Ctx = { paper: "80", receipt: { name: "", address: "", phone: "", header: "", footer: "", template: "classic", fbr: null, praOn: false, praEnv: "sandbox", kitchenPerItem: false }, areaNames: {} };
+  const ctx: Ctx = { paper: "80", receipt: { name: "", address: "", phone: "", header: "", footer: "", template: "classic", praOn: false, praEnv: "sandbox", kitchenPerItem: false }, areaNames: {} };
   try {
     const d = await (await fetch("/api/settings")).json();
-    const st = d.settings ?? {};
+    const st = withDevice(d.settings ?? {});
     if (st.paper_width) ctx.paper = String(st.paper_width);
     ctx.receipt = {
       name: d.restaurant?.name ?? "",
@@ -48,7 +49,6 @@ export async function getReceiptContext(): Promise<Ctx> {
       header: st.receipt_header ?? "",
       footer: st.receipt_footer ?? "",
       template: String(st.receipt_template ?? "classic"),
-      fbr: st.fbr_enabled ? { enabled: true, ntn: st.fbr_ntn ?? "", strn: st.fbr_strn ?? "", posId: st.fbr_pos_id ?? "" } : null,
       praOn: st.pra_enabled === true,
       kitchenPerItem: st.kitchen_slip_per_item === true,
       praEnv: String(st.pra_environment ?? "sandbox"),
@@ -96,7 +96,6 @@ export function toSnapshot(s: PrintableSale, ctx: Ctx, withHeader = true): SaleS
     payments: (s.sale_payments ?? []).map((p) => ({ method: p.method, amount: Number(p.amount) || 0 })),
     template: ctx.receipt.template,
     kitchenPerItem: ctx.receipt.kitchenPerItem,
-    fbr: ctx.receipt.fbr,
     pra: ctx.receipt.praOn ? { invoiceNo: s.pra_invoice_no ?? null, environment: s.pra_invoice_no ? s.pra_environment ?? ctx.receipt.praEnv : ctx.receipt.praEnv } : null,
   };
 }

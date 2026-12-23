@@ -1,4 +1,5 @@
 "use client";
+import { withDevice, setDeviceSetting, DEVICE_KEYS } from "@/lib/device-settings";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/lib/posData";
@@ -20,13 +21,6 @@ type Settings = {
   auto_print: boolean;
   receipt_header: string | null;
   receipt_footer: string | null;
-  fbr_enabled: boolean;
-  fbr_ntn: string | null;
-  fbr_strn: string | null;
-  fbr_pos_id: string | null;
-  fbr_api_token: string | null;
-  fbr_environment: string;
-  fbr_fee: number;
   pra_enabled?: boolean;
   pra_environment?: string;
   pra_pct_code?: string;
@@ -98,7 +92,7 @@ export function SettingsClient({
                   setAddress(data.restaurant.address ?? "");
                   setPhone(data.restaurant.phone ?? "");
                 }
-                setS(data.settings);
+                setS(withDevice(data.settings));
               }
             })
         );
@@ -277,6 +271,7 @@ export function SettingsClient({
   }
 
   function set<K extends keyof Settings>(key: K, value: Settings[K]) {
+    if (DEVICE_KEYS.includes(key as string)) setDeviceSetting(key as string, value);
     setS((prev) => (prev ? { ...prev, [key]: value } : prev));
   }
 
@@ -302,9 +297,10 @@ export function SettingsClient({
     ...(canTables ? [{ id: "tables", label: "Tables & Delivery" }] : []),
     ...(canSettings
       ? [
-          { id: "pos-tax", label: "POS & Tax" },
+          { id: "pos-tax", label: "Tax" },
+          { id: "this-device", label: "This device" },
           { id: "receipt-templates", label: "Receipt templates" },
-          { id: "fbr", label: "FBR invoicing" },
+          { id: "pra", label: "PRA invoicing" },
         ]
       : []),
   ];
@@ -329,6 +325,7 @@ export function SettingsClient({
       <div className="grid md:grid-cols-2 gap-6 items-stretch">
         {canSettings && s && (
           <>
+        <h2 className="md:col-span-2 text-lg font-display font-semibold text-ink-strong">All devices</h2>
         {/* Restaurant profile */}
         <div id="profile" className="scroll-mt-20">
           <Panel
@@ -518,8 +515,8 @@ export function SettingsClient({
         {/* POS, Tax & Invoicing controls */}
         <div id="pos-tax" className="scroll-mt-20">
           <Panel
-            title="POS, Tax & Invoicing controls"
-            subtitle="Everything the checkout popup shows or hides, set from here"
+            title="Tax rates"
+            subtitle="Used at checkout on every device"
             loading={savingSection === "pos-tax"}
             footer={
               <SaveButton
@@ -530,19 +527,12 @@ export function SettingsClient({
                     {
                       cashTaxRate: s.cash_tax_rate,
                       cardTaxRate: s.card_tax_rate,
-                      posShowKitchenPrint: s.pos_show_kitchen_print,
-                      posShowPrintInvoice: s.pos_show_print_invoice,
-                      kitchenSlipPerItem: s.kitchen_slip_per_item === true,
-                      showDiscount: s.show_discount !== false,
-                      posPriceEditable: s.pos_price_editable === true,
-                      posQtyEditable: s.pos_qty_editable !== false,
-                      urduEnabled: s.urdu_enabled === true,
                     },
-                    "POS controls saved"
+                    "Tax rates saved"
                   )
                 }
               >
-                Save POS controls
+                Save tax rates
               </SaveButton>
             }
           >
@@ -556,20 +546,6 @@ export function SettingsClient({
             </div>
             <p className="text-xs text-ink-faint -mt-1 mb-3.5">
               Checkout shows only the tax that applies to the payment method currently selected.
-            </p>
-            <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
-            <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
-            <ToggleRow label="Separate kitchen slip for each item" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
-            <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
-            <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
-            <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
-            <p className="-mt-2 mb-3.5 text-xs text-ink-faint">
-              Price: type the amount of a line (e.g. Rs 500) and the quantity is calculated from it. Quantity: type the quantity; when off, the + and - buttons still work.
-            </p>
-            <PosLayoutPicker />
-            <ToggleRow label="Show item & category names in Urdu" on={s.urdu_enabled === true} onChange={(v) => set("urdu_enabled", v)} noMargin />
-            <p className="mt-1.5 text-xs text-ink-faint">
-              When on, the POS, kitchen slip and invoice use each item's Urdu name, and the POS category tabs use each category's Urdu name (add them under Menu or Products). Anything without an Urdu name keeps its English name.
             </p>
           </Panel>
         </div>
@@ -621,26 +597,39 @@ export function SettingsClient({
           </Panel>
         </div>
 
+        <h2 id="this-device" className="scroll-mt-20 md:col-span-2 mt-2 text-lg font-display font-semibold text-ink-strong">
+          This device only <span className="text-xs font-normal text-ink-faint">Saved on this computer or browser. Switches save immediately.</span>
+        </h2>
+        <div id="pos-device" className="scroll-mt-20">
+          <Panel title="POS controls" subtitle="What the POS on this device shows and allows">
+            <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
+            <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
+            <ToggleRow label="Separate kitchen slip for each item" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
+            <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
+            <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
+            <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
+            <p className="-mt-2 mb-3.5 text-xs text-ink-faint">
+              Price: type the amount of a line (e.g. Rs 500) and the quantity is calculated from it. Quantity: type the quantity; when off, the + and - buttons still work.
+            </p>
+            <PosLayoutPicker />
+            <ToggleRow label="Show item & category names in Urdu" on={s.urdu_enabled === true} onChange={(v) => set("urdu_enabled", v)} noMargin />
+            <p className="mt-1.5 text-xs text-ink-faint">
+              When on, the POS, kitchen slip and invoice use each item's Urdu name, and the POS category tabs use each category's Urdu name (add them under Menu or Products). Anything without an Urdu name keeps its English name.
+            </p>
+          </Panel>
+        </div>
+        <div id="printers" className="scroll-mt-20">
+          <Panel title="Printer settings" subtitle="Receipt and kitchen printers of this computer">
+            <a href="/printer-settings" className="text-sm font-semibold text-chili-500">Open printer settings</a>
+            <p className="mt-2 text-xs text-ink-faint">With no printer set up, printing opens the Windows print dialog.</p>
+          </Panel>
+        </div>
+
         {/* Receipt design templates — spans both columns, needs room for 4 side-by-side previews */}
         <div id="receipt-templates" className="scroll-mt-20 md:col-span-2">
           <Panel
             title="Receipt templates"
             subtitle="Pick the design printed on every invoice and set the paper size and notes. Printers themselves are set up under Printer settings."
-            loading={savingSection === "receipt-templates"}
-            footer={
-              <SaveButton
-                loading={savingSection === "receipt-templates"}
-                onClick={() =>
-                  save(
-                    "receipt-templates",
-                    { receiptTemplate: s.receipt_template, paperWidth: s.paper_width, receiptHeader: s.receipt_header, receiptFooter: s.receipt_footer },
-                    "Receipt settings saved"
-                  )
-                }
-              >
-                Save receipt settings
-              </SaveButton>
-            }
           >
             <div className="grid sm:grid-cols-3 gap-3 mb-5">
               <Field label="Paper width">
@@ -685,10 +674,6 @@ export function SettingsClient({
                           settings={{
                             receipt_header: s.receipt_header,
                             receipt_footer: s.receipt_footer,
-                            fbr_enabled: s.fbr_enabled,
-                            fbr_ntn: s.fbr_ntn,
-                            fbr_strn: s.fbr_strn,
-                            fbr_pos_id: s.fbr_pos_id,
                           }}
                           sale={DUMMY_SALE}
                         />
@@ -700,124 +685,21 @@ export function SettingsClient({
             </div>
             <p className="text-xs text-ink-faint mt-3">
               Preview uses a sample order — your restaurant's actual name, address and phone above are real.{" "}
-              {s.fbr_enabled
-                ? "FBR is currently ON, so every template below shows its e-invoice block."
-                : "FBR is currently OFF — turn it on in the panel below to preview each template's e-invoice block."}
+              The PRA block is printed only when PRA invoicing is on for this device.
             </p>
-          </Panel>
-        </div>
-
-        {/* FBR Digital Invoicing — spans both columns, it's the densest panel */}
-        <div id="fbr" className="scroll-mt-20 md:col-span-2">
-          <Panel
-            title="FBR Digital Invoicing"
-            subtitle="Federal Board of Revenue e-invoicing — off by default"
-            loading={savingSection === "fbr"}
-            headerRight={<Switch on={s.fbr_enabled} onChange={(v) => set("fbr_enabled", v)} title="Enable FBR integration" />}
-            footer={
-              <SaveButton
-                loading={savingSection === "fbr"}
-                onClick={() =>
-                  save(
-                    "fbr",
-                    {
-                      fbrEnabled: s.fbr_enabled,
-                      fbrNtn: s.fbr_ntn,
-                      fbrStrn: s.fbr_strn,
-                      fbrPosId: s.fbr_pos_id,
-                      fbrApiToken: s.fbr_api_token,
-                      fbrEnvironment: s.fbr_environment,
-                      fbrFee: s.fbr_fee,
-                    },
-                    s.fbr_enabled ? "FBR integration enabled (sandbox stub)" : "FBR integration disabled"
-                  )
-                }
-              >
-                Save FBR settings
-              </SaveButton>
-            }
-          >
-            <p className="text-xs text-ink-faint mb-3.5">
-              This is a stub: turning it on prints a formatted FBR invoice number on receipts. It does not submit real
-              invoices to FBR — that requires live PRAL/FBR API credentials.
-            </p>
-            <div className="grid md:grid-cols-4 gap-3">
-              <Field label="NTN">
-                <input value={s.fbr_ntn ?? ""} onChange={(e) => set("fbr_ntn", e.target.value)} placeholder="0000000-0" className="input" />
-              </Field>
-              <Field label="STRN">
-                <input value={s.fbr_strn ?? ""} onChange={(e) => set("fbr_strn", e.target.value)} placeholder="00-00-0000-000-00" className="input" />
-              </Field>
-              <Field label="POS Registration No.">
-                <input value={s.fbr_pos_id ?? ""} onChange={(e) => set("fbr_pos_id", e.target.value)} placeholder="Issued by FBR portal" className="input" />
-              </Field>
-              <Field label="Environment">
-                <select value={s.fbr_environment} onChange={(e) => set("fbr_environment", e.target.value)} className="input">
-                  <option value="sandbox">Sandbox</option>
-                  <option value="production">Production</option>
-                </select>
-              </Field>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="API Token">
-                <input
-                  type="password"
-                  value={s.fbr_api_token ?? ""}
-                  onChange={(e) => set("fbr_api_token", e.target.value)}
-                  placeholder="••••••••"
-                  className="input"
-                />
-              </Field>
-              <Field label="Invoicing fee added to bill (Rs)">
-                <input type="number" value={s.fbr_fee} onChange={(e) => set("fbr_fee", Number(e.target.value))} className="input" />
-              </Field>
-            </div>
           </Panel>
         </div>
 
         {/* PRA e-IMS invoicing (Punjab Revenue Authority) */}
         <div id="pra" className="scroll-mt-20 md:col-span-2">
-          <Panel
-            title="PRA Invoicing (Punjab)"
-            subtitle="Punjab Revenue Authority e-IMS: every paid sale is sent to PRA and the receipt shows the PRA invoice number and QR"
-            loading={savingSection === "pra"}
-            headerRight={<Switch on={s.pra_enabled === true} onChange={(v) => set("pra_enabled", v)} title="Enable PRA invoicing" />}
-            footer={
-              <SaveButton
-                loading={savingSection === "pra"}
-                onClick={() =>
-                  save(
-                    "pra",
-                    { praEnabled: s.pra_enabled === true, praEnvironment: s.pra_environment ?? "sandbox", praPctCode: s.pra_pct_code ?? "98012000" },
-                    s.pra_enabled ? "PRA invoicing is on" : "PRA invoicing is off"
-                  )
-                }
-              >
-                Save PRA settings
-              </SaveButton>
-            }
-          >
-            <div className="grid md:grid-cols-3 gap-3">
-              <Field label="Environment">
-                <select value={s.pra_environment ?? "sandbox"} onChange={(e) => set("pra_environment", e.target.value)} className="input">
-                  <option value="sandbox">Sandbox (testing)</option>
-                  <option value="production">Production (live)</option>
-                </select>
-              </Field>
-              <Field label="PCT / HS code (8 digits)">
-                <input value={s.pra_pct_code ?? "98012000"} onChange={(e) => set("pra_pct_code", e.target.value.replace(/\D/g, "").slice(0, 8))} placeholder="98012000" className="input" />
-              </Field>
-              <p className="text-xs text-ink-faint md:pt-6">9801.2000 (restaurant services) is entered as 98012000, without the dot.</p>
-            </div>
+          <Panel title="PRA Invoicing (Punjab)" subtitle="This device only: paid sales are sent to PRA and the receipt shows the PRA invoice number and QR">
+            <PraTills />
             <ul className="mt-3 list-disc pl-5 text-xs text-ink-faint space-y-1">
-              <li>With PRA on, the service charge and the delivery charge are taxed too, and they appear on the PRA invoice as their own lines.</li>
-              <li>Card, wallet (JazzCash, Easypaisa...) and QR payments use the Card tax rate; cash, cheque and bank transfer use the Cash tax rate. Set them in the Restaurant profile panel (Punjab: 8% digital, 16% other).</li>
-              <li>Switch FBR Digital Invoicing off for a restaurant that reports to PRA.</li>
-              <li>Each till (every desktop device, and the browser) is set up on its own device in the box below.</li>
+              <li>With PRA on, service and delivery charges are taxed too and appear on the PRA invoice.</li>
+              <li>Card, wallet and QR payments use the Card tax rate; cash, cheque and bank transfer use the Cash tax rate.</li>
               <li>Production needs PRA to whitelist your server&apos;s IP address first (email eims@pra.punjab.gov.pk).</li>
-              <li>Orders already reported to PRA live cannot be edited or cancelled here yet (PRA needs a credit invoice for that).</li>
+              <li>Orders already reported to PRA live cannot be edited or cancelled here yet.</li>
             </ul>
-            <PraTills environment={s.pra_environment ?? "sandbox"} />
           </Panel>
         </div>
           </>
@@ -951,11 +833,12 @@ function SaveButton({ onClick, children, loading = false }: { onClick: () => voi
   );
 }
 
-type PraTill = { kind: "web" | "device"; label: string; posId: string; hasToken: boolean; tokenHint: string };
+type PraTill = { kind: "web" | "device"; label: string; posId: string; hasToken: boolean; tokenHint: string; enabled: boolean; environment: string; pctCode: string };
 
 /** PRA POS ID + access token for THIS device's till. Every device (each desktop till, and the browser) is set up on
  *  its own: open Settings on that device. The token is write-only, it is never shown again. */
-function PraTills({ environment }: { environment: string }) {
+function PraTills() {
+  const [draft, setDraft] = useState<{ enabled?: boolean; environment?: string; pctCode?: string }>({});
   const [till, setTill] = useState<PraTill | null | undefined>(undefined);
   const [posId, setPosId] = useState<string | null>(null);
   const [token, setToken] = useState("");
@@ -974,18 +857,24 @@ function PraTills({ environment }: { environment: string }) {
     load();
   }, []);
 
+  const enabled = draft.enabled ?? till?.enabled ?? false;
+  const environment = draft.environment ?? till?.environment ?? "sandbox";
+  const pctCode = draft.pctCode ?? till?.pctCode ?? "98012000";
+
   async function saveTill() {
     setBusy("save");
     const res = await fetch("/api/pra/tills", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ posId: posId ?? till?.posId ?? "", token: token || undefined }),
+      body: JSON.stringify({ posId: posId ?? till?.posId ?? "", token: token || undefined, enabled, environment, pctCode }),
     });
     const d = await res.json().catch(() => ({}));
     setBusy(null);
     if (!res.ok) return setNote({ text: d.error || "Could not save", error: true });
     setPosId(null);
+    setDraft({});
     setToken("");
+    refreshDeviceData();
     await load();
     setNote({ text: "Saved for this device" });
   }
@@ -1011,12 +900,24 @@ function PraTills({ environment }: { environment: string }) {
   }
 
   return (
-    <div className="mt-5 border-t border-line pt-4">
-      <h4 className="text-sm font-semibold">POS ID and access token for this device</h4>
+    <div>
+      <div className="flex items-center gap-3 mb-3">
+        <Switch on={enabled} onChange={(v) => setDraft((d) => ({ ...d, enabled: v }))} title="PRA invoicing on this device" />
+        <span className="text-sm font-semibold">PRA invoicing {enabled ? "on" : "off"}</span>
+      </div>
+      <div className="grid md:grid-cols-2 gap-3">
+        <Field label="Environment">
+          <select value={environment} onChange={(e) => setDraft((d) => ({ ...d, environment: e.target.value }))} className={field}>
+            <option value="sandbox">Sandbox (testing)</option>
+            <option value="production">Production (live)</option>
+          </select>
+        </Field>
+        <Field label="PCT / HS code (8 digits)">
+          <input value={pctCode} onChange={(e) => setDraft((d) => ({ ...d, pctCode: e.target.value.replace(/\D/g, "").slice(0, 8) }))} className={field} />
+        </Field>
+      </div>
       <p className="text-xs text-ink-faint mb-3">
-        Every till has its own POS ID from the PRA portal (Registration, POS Client Registration, POS Details; for testing use Generate Test POS IDs). The token is shown there next to the POS ID.
-        Set this up on each device separately: open Settings on that desktop till, or in the browser for the web till. Tokens are stored on the server and never shown again.
-        {environment === "sandbox" ? " In Sandbox the PRA test token is used if you leave the token empty." : ""}
+        Enter this till&apos;s POS ID and token from the PRA portal, then press Save. All web browsers share one web till.
       </p>
       {till === undefined ? (
         <p className="text-xs text-ink-faint">Loading…</p>

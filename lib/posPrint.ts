@@ -60,7 +60,7 @@ export type SaleSnapshot = {
   delivery: number;
   taxLabel: string; // e.g. "Cash tax (17%)"
   tax: number;
-  fee: number; // FBR invoicing fee (0 when FBR is off)
+  fee: number; // extra fee (only on old orders)
   serviceCharge?: number; // dine-in service charge (0 / absent when none)
   serviceLabel?: string; // e.g. "Service charge (10%)"
   total: number;
@@ -69,8 +69,6 @@ export type SaleSnapshot = {
   template?: string;
   /** Settings -> POS controls: print every order item on its own kitchen slip (each one cut separately). */
   kitchenPerItem?: boolean;
-  /** FBR block printed on the invoice when enabled in Settings -> FBR Digital Invoicing. */
-  fbr?: { enabled: boolean; ntn: string; strn: string; posId: string } | null;
   /** PRA e-IMS block: the invoice number PRA gave this sale (null = not received yet) and a QR code to verify it.
    *  environment "sandbox" marks the receipt as a test. Only set when PRA invoicing is on. */
   pra?: { invoiceNo: string | null; environment?: string | null } | null;
@@ -362,7 +360,7 @@ function kitchenTicket(s: SaleSnapshot, orderNo: string | number, label?: string
 /** Prints the invoice in the template picked in Settings -> Receipt templates. The four designs
  *  mirror the on-screen previews as far as a thermal printer allows: Classic (plain, dashed
  *  rules), Modern (header band + boxed total), Minimal (whitespace, no rules), Bold (all bold,
- *  big total). Everything else — items, tax, FBR block, payments — is the same in every design. */
+ *  big total). Everything else — items, tax, PRA block, payments — is the same in every design. */
 export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[] {
   const t = s.template === "modern" || s.template === "minimal" || s.template === "bold" ? s.template : "classic";
   const b = new Buf(colsFor(s.paper), dotsFor(s.paper));
@@ -413,7 +411,7 @@ export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[
   if (s.delivery > 0) b.row("Delivery", money(s.delivery));
   if ((s.serviceCharge ?? 0) > 0) b.row(s.serviceLabel ?? "Service charge", money(s.serviceCharge!));
   if (s.tax > 0) b.row(s.taxLabel, money(s.tax));
-  if (s.fee > 0) b.row("FBR invoicing fee", money(s.fee));
+  if (s.fee > 0) b.row("Fee", money(s.fee));
   if (t === "modern") b.rule("=");
   else rule();
   b.bold(true).size(t !== "minimal").row("TOTAL", `Rs ${money(s.total)}`).size(false).bold(false);
@@ -424,15 +422,6 @@ export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[
   if (paid < s.total) b.bold(true).row("Balance due", money(s.total - paid)).bold(t === "bold");
   else if (paid > s.total) b.row("Change", money(paid - s.total));
   b.bold(false);
-
-  // ---- FBR e-invoice block (Settings -> FBR Digital Invoicing) ----
-  if (s.fbr?.enabled) {
-    rule();
-    b.align("center").bold(true).line("FBR Digital Invoice").bold(false);
-    b.line(`Invoice #: FBR-${orderNo}-${new Date().getFullYear()}`);
-    b.line(`NTN: ${s.fbr.ntn || "-"}`).line(`STRN: ${s.fbr.strn || "-"}`).line(`POS ID: ${s.fbr.posId || "-"}`);
-    b.line("Verifiable via FBR Tax Asaan app").align("left");
-  }
 
   // ---- PRA e-IMS block (Settings -> PRA invoicing): the real invoice number + a QR code to verify it ----
   if (s.pra) {
@@ -486,7 +475,7 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
     ${s.deliveryArea ? row("Area", s.deliveryArea) : ""}${s.deliveryAddress ? `<div class="t">Address: ${esc2(s.deliveryAddress)}</div>` : ""}<hr/>${items}${s.orderNote ? `<div class="t">Note: ${esc2(s.orderNote)}</div>` : ""}<hr/>
     ${row("Subtotal", rs(s.subtotal))}${s.discount ? row("Discount", `- ${rs(s.discount)}`) : ""}${s.delivery ? row("Delivery", rs(s.delivery)) : ""}${s.serviceCharge ? row(s.serviceLabel || "Service charge", rs(s.serviceCharge)) : ""}${s.tax ? row(s.taxLabel || "Tax", rs(s.tax)) : ""}${s.fee ? row("FBR fee", rs(s.fee)) : ""}
     <hr/>${row("TOTAL", rs(s.total), true)}${s.payments.length ? `<hr/>${s.payments.map((p) => row(p.method, rs(p.amount))).join("")}` : ""}
-    ${s.fbr?.enabled ? `<hr/><div class="c sm">NTN ${esc2(s.fbr.ntn)} · STRN ${esc2(s.fbr.strn)} · POS ${esc2(s.fbr.posId)}</div>` : ""}${praHtml(s.pra)}${s.footer ? `<hr/><div class="c">${esc2(s.footer)}</div>` : ""}<div class="c sm">${DEVELOPER_CREDIT}</div>`;
+    ${praHtml(s.pra)}${s.footer ? `<hr/><div class="c">${esc2(s.footer)}</div>` : ""}<div class="c sm">${DEVELOPER_CREDIT}</div>`;
   return receiptPage(s.paper, `Invoice ${orderNo}`, body);
 }
 
@@ -497,8 +486,12 @@ export async function printSale(action: Exclude<SaveAction, "save">, s: SaleSnap
     return;
   }
   if (hasUrdu(JSON.stringify(s))) await ensureUrduFont(); // canvas needs the font loaded before it draws
-  if (action === "kitchen") await printToRole("kitchen", buildKitchenSlip(s, orderNo, label));
-  else await printToRole("receipt", buildInvoice(s, orderNo));
+  try {
+    if (action === "kitchen") await printToRole("kitchen", buildKitchenSlip(s, orderNo, label));
+    else await printToRole("receipt", buildInvoice(s, orderNo));
+  } catch {
+    printHtmlDocument(saleHtml(action, s, orderNo, label));
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -632,8 +625,10 @@ function printInBrowser(s: SimpleSlip) {
 /** Prints a bill. Returns where it went: "printer" (receipt printer, desktop app) or "browser" (print dialog). */
 export async function printSimpleSlip(s: SimpleSlip): Promise<"printer" | "browser"> {
   if (hasTauri()) {
-    await printToRole("receipt", buildSimpleSlip(s));
-    return "printer";
+    try {
+      await printToRole("receipt", buildSimpleSlip(s));
+      return "printer";
+    } catch { /* no printer: fall through to the print dialog */ }
   }
   printInBrowser(s);
   return "browser";

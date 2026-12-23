@@ -1,3 +1,4 @@
+import { applyDevicePra } from "@/lib/pra/device";
 import { after, NextResponse } from "next/server";
 import { requireDevice } from "@/lib/auth/require-device";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -58,10 +59,11 @@ export async function POST(req: Request) {
   }
 
   const admin = createAdminClient();
-  const [{ data: st }, { data: dev }] = await Promise.all([
+  const [{ data: base }, { data: dev }] = await Promise.all([
     admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle(),
     admin.from("devices").select("device_no").eq("id", deviceId).maybeSingle(),
   ]);
+  const st = await applyDevicePra(admin, base, deviceId);
   const deviceNo: number | null = dev?.device_no ?? null; // null until migration 0017 is applied
 
   const cashierCache = new Map<string, { ok: boolean; reason?: string }>();
