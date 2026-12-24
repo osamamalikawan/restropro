@@ -51,7 +51,7 @@ export async function postToPra(opts: { env: PraEnvironment; token: string | nul
     return { ok: false, error: `PRA said: ${detail}${code ? ` (code ${code})` : ""}`, retryable: res.status >= 500 };
   } catch (e) {
     const aborted = e instanceof Error && e.name === "AbortError";
-    return { ok: false, error: aborted ? "PRA did not answer in time" : `Could not reach PRA: ${e instanceof Error ? e.message : String(e)}`, retryable: true };
+    return { ok: false, error: aborted ? "PRA did not answer in time" : `Could not reach PRA: ${e instanceof Error ? `${e.message} (${(e.cause as { code?: string })?.code ?? "no code"})` : String(e)}`, retryable: true };
   } finally {
     clearTimeout(timer);
   }
