@@ -1,5 +1,5 @@
 import { applyDevicePra } from "@/lib/pra/device";
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requireDevice } from "@/lib/auth/require-device";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
@@ -211,7 +211,7 @@ export async function POST(req: Request) {
         applyCustomerUpdate(admin, restaurantId, s.customerId, s.customerUpdate),
       ]);
       const saleId = done.saleId;
-      // PRA: a paid sale is queued as "pending" and reported right after this response (see after() below)
+      // PRA: a paid sale is queued as "pending" for the desktop app to send
       if (praOn && saleId && done.status === "completed") {
         praQueue.push(saleId);
         await admin.from("sales").update({ pra_status: "pending", pra_error: null }).eq("id", saleId);
@@ -252,12 +252,8 @@ export async function POST(req: Request) {
     }
   }
 
-  // PRA: report the paid sales now that the response is on its way (each one stays "pending" if this is cut short;
-  // Settings > PRA invoicing has a "Send waiting invoices" button for those)
-  if (praQueue.length > 0) {
-    after(async () => {
-      for (const id of praQueue) await fiscalizeSale(admin, restaurantId, id, { timeoutMs: 12000 });
-    });
-  }
+  // PRA: mark the paid sales as waiting. The desktop app sends them; the server never calls PRA.
+  // Queued before replying, so the till can fetch and send them straight away.
+  for (const id of praQueue) await fiscalizeSale(admin, restaurantId, id);
   return NextResponse.json({ results });
 }

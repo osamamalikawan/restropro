@@ -5,3 +5,8 @@ Compress-Archive -Path out\* -DestinationPath bundle-1.0.4.zip -Force
 (Get-FileHash bundle-1.0.4.zip -Algorithm SHA256).Hash.ToLower()
 
 npm run dev -- --port 3001
+
+winget install GitHub.cli
+gh auth login
+
+powershell -ExecutionPolicy Bypass -File C:\dev\Restropro\restropro-web\scripts\publish-web.ps1 -Notes "PRA from desktop only" -Push

@@ -1,4 +1,5 @@
 "use client";
+import { flushPra, testPra } from "@/lib/desktop/pra";
 import { withDevice, setDeviceSetting, DEVICE_KEYS } from "@/lib/device-settings";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -697,7 +698,7 @@ export function SettingsClient({
             <ul className="mt-3 list-disc pl-5 text-xs text-ink-faint space-y-1">
               <li>With PRA on, service and delivery charges are taxed too and appear on the PRA invoice.</li>
               <li>Card, wallet and QR payments use the Card tax rate; cash, cheque and bank transfer use the Cash tax rate.</li>
-              <li>Production needs PRA to whitelist your server&apos;s IP address first (email eims@pra.punjab.gov.pk).</li>
+              <li>Invoices are sent only by the desktop app. Sales made in a web browser are not reported to PRA.</li>
               <li>Orders already reported to PRA live cannot be edited or cancelled here yet.</li>
             </ul>
           </Panel>
@@ -880,23 +881,28 @@ function PraTills() {
   }
 
   async function testTill() {
+    if (!isTauri()) return setNote({ text: "PRA is only contacted from the desktop app. Open Settings there.", error: true });
     setBusy("test");
-    const res = await fetch("/api/pra/test", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-    const d = await res.json().catch(() => ({}));
+    try {
+      const r = await testPra();
+      setNote({ text: `PRA's sandbox accepted a test invoice: ${r.invoiceNo}` });
+    } catch (e) {
+      setNote({ text: String(e), error: true });
+    }
     setBusy(null);
-    setNote(d.ok ? { text: `PRA's sandbox accepted a test invoice: ${d.invoiceNumber}` } : { text: d.error || "The test invoice failed", error: true });
   }
 
   async function retryWaiting() {
+    if (!isTauri()) return setRetryNote({ text: "Invoices are sent from the desktop app that made the sale.", error: true });
     setBusy("retry");
-    const res = await fetch("/api/pra/retry", { method: "POST" });
-    const d = await res.json().catch(() => ({}));
+    try {
+      const r = await flushPra(true);
+      const bad = r.results.filter((x) => !x.ok);
+      setRetryNote({ text: `Sent ${r.results.length - bad.length}, failed ${bad.length}${bad.length ? `. Last error: ${bad[bad.length - 1].error}` : ""}`, error: bad.length > 0 });
+    } catch (e) {
+      setRetryNote({ text: String(e), error: true });
+    }
     setBusy(null);
-    if (!res.ok) return setRetryNote({ text: d.error || "Could not send", error: true });
-    setRetryNote({
-      text: `Sent ${d.sent ?? 0}, failed ${d.failed ?? 0}${d.left ? `, ${d.left} more waiting (press again)` : ""}${d.lastError ? `. Last error: ${d.lastError}` : ""}`,
-      error: (d.failed ?? 0) > 0,
-    });
   }
 
   return (

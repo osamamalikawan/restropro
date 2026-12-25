@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { praNumberFor } from "@/lib/desktop/pra";
 
 /** Data access for the POS screen. In the desktop app (Tauri) everything is read from / written
  *  to the local database through Rust commands — there is no web server behind the bundled UI,
@@ -69,7 +70,10 @@ export async function submitSale(payload: Record<string, unknown>, localTotal: n
   if (isTauri()) {
     try {
       const r = await invoke<{ orderNo: string; offline: boolean }>("create_local_sale", { payload: { ...payload, total: localTotal } });
-      return { ok: true, orderNo: r.orderNo, offline: r.offline, total: localTotal, balance: Math.max(0, localTotal - paid) };
+      const balance = Math.max(0, localTotal - paid);
+      // unpaid orders are reported when they are paid
+      const pra = balance < 0.01 ? await praNumberFor(String(r.orderNo)) : null;
+      return { ok: true, orderNo: r.orderNo, offline: r.offline, total: localTotal, balance, praInvoiceNo: pra?.invoiceNo ?? null, praStatus: pra ? (pra.ok ? "sent" : "failed") : null, praError: pra?.error };
     } catch (e) {
       return { ok: false, error: typeof e === "string" ? e : e instanceof Error ? e.message : "Could not save the sale" };
     }
