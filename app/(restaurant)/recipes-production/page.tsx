@@ -1,19 +1,12 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { Suspense } from "react";
-import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
-import { hasModuleAccess } from "@/lib/permissions";
+'use client';
 import { RecipesProductionClient } from "./recipes-production-client";
+import { Suspense } from "react";
+import { DesktopGuard } from "@/components/desktop-guard";
 
-export default async function RecipesProductionPage() {
-  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
-  const session = await verifyStaffSessionToken(token);
-  if (!session) redirect("/login");
-  if (!(await hasModuleAccess(session.restaurantId, session.role, "recipes"))) redirect("/dashboard");
-
+export default function RecipesProductionPage() {
   return (
-    <Suspense>
-      <RecipesProductionClient />
-    </Suspense>
+    <DesktopGuard module="recipes">{(c) => (
+      <Suspense><RecipesProductionClient /></Suspense>
+    )}</DesktopGuard>
   );
 }

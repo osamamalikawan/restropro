@@ -1,14 +1,9 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
-import { hasModuleAccess } from "@/lib/permissions";
+'use client';
 import { DeliveryRidersClient } from "./riders-client";
+import { DesktopGuard } from "@/components/desktop-guard";
 
-export default async function DeliveryRidersPage() {
-  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
-  const session = await verifyStaffSessionToken(token);
-  if (!session) redirect("/login");
-  if (!(await hasModuleAccess(session.restaurantId, session.role, "sales"))) redirect("/dashboard");
-
-  return <DeliveryRidersClient />;
+export default function DeliveryRidersPage() {
+  return (
+    <DesktopGuard module="sales">{() => <DeliveryRidersClient />}</DesktopGuard>
+  );
 }

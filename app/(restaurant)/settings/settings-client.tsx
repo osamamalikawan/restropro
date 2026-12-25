@@ -16,6 +16,7 @@ type Settings = {
   pos_show_kitchen_print: boolean;
   pos_show_print_invoice: boolean;
   kitchen_slip_per_item?: boolean;
+  receipt_logo?: string | null;
   printer_name: string | null;
   paper_width: string;
   connection: string;
@@ -269,6 +270,29 @@ export function SettingsClient({
     setMsg({ text: okMessage });
     setTimeout(() => setMsg(null), 2500);
     refreshDeviceData();
+  }
+
+  async function saveLogo(logo: string | null) {
+    set("receipt_logo", logo);
+    await save("receipt-logo", { receiptLogo: logo }, logo ? "Logo saved" : "Logo removed");
+  }
+
+  /** Shrinks the picked picture to receipt size before saving it. */
+  function uploadLogo(file?: File) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 360 / img.width, 160 / img.height);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * k));
+      canvas.height = Math.max(1, Math.round(img.height * k));
+      canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      saveLogo(canvas.toDataURL("image/png"));
+    };
+    img.onerror = () => setMsg({ text: "Couldn't read that image", error: true });
+    img.src = url;
   }
 
   function set<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -605,7 +629,7 @@ export function SettingsClient({
           <Panel title="POS controls" subtitle="What the POS on this device shows and allows">
             <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
             <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
-            <ToggleRow label="Separate kitchen slip for each item" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
+            <ToggleRow label="Separate kitchen slip for each category" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
             <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
             <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
             <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
@@ -645,6 +669,17 @@ export function SettingsClient({
               <Field label="Receipt footer note">
                 <input value={s.receipt_footer ?? ""} onChange={(e) => set("receipt_footer", e.target.value)} className="input" />
               </Field>
+            </div>
+            <div className="mb-5">
+              <p className="mb-1.5 text-xs font-semibold">Receipt logo</p>
+              <div className="flex flex-wrap items-center gap-3">
+                {s.receipt_logo && <img src={s.receipt_logo} alt="Receipt logo" className="h-14 max-w-[180px] rounded border border-line bg-white object-contain p-1" />}
+                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { uploadLogo(e.target.files?.[0]); e.target.value = ""; }} className="text-xs" />
+                {s.receipt_logo && (
+                  <button type="button" onClick={() => saveLogo(null)} className="text-xs font-semibold text-chili-500">Remove</button>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-faint">Printed at the top of every invoice. PRA invoices show the PRA logo beside it. Dark logos print best.</p>
             </div>
             <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
               {RECEIPT_TEMPLATES.map((t) => {

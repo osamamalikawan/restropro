@@ -1,12 +1,11 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
+'use client';
 import { CustomersClient } from "./customers-client";
+import { DesktopGuard } from "@/components/desktop-guard";
 
-export default async function CustomersPage() {
-  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
-  const session = await verifyStaffSessionToken(token);
-  if (!session) redirect("/login");
-
-  return <CustomersClient />;
+export default function CustomersPage() {
+  return (
+    <DesktopGuard >{(c) => (
+      <CustomersClient />
+    )}</DesktopGuard>
+  );
 }

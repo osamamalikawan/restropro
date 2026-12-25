@@ -1,13 +1,11 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
+'use client';
 import { MenuClient } from "./menu-client";
+import { DesktopGuard } from "@/components/desktop-guard";
 
-export default async function MenuPage() {
-  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
-  const session = await verifyStaffSessionToken(token);
-  if (!session) redirect("/login");
-  if (session.role !== "admin" && session.role !== "manager") redirect("/dashboard");
-
-  return <MenuClient />;
+export default function MenuPage() {
+  return (
+    <DesktopGuard roles={["admin", "manager"]}>{(c) => (
+      <MenuClient />
+    )}</DesktopGuard>
+  );
 }

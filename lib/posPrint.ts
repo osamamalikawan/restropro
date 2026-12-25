@@ -48,7 +48,7 @@ export type SaleSnapshot = {
   orderTypeLabel: string; // e.g. "Dine in · Table 4", "Takeaway"
   customerName: string;
   customerPhone: string;
-  items: { name: string; qty: number; price: number; note?: string }[];
+  items: { name: string; qty: number; price: number; note?: string; category?: string }[];
   /** order-level instructions typed in the checkout popup */
   orderNote?: string;
   /** delivery orders only: where it goes */
@@ -67,14 +67,18 @@ export type SaleSnapshot = {
   payments: { method: string; amount: number }[];
   /** Settings -> Receipt templates: "classic" | "modern" | "minimal" | "bold" (default classic). */
   template?: string;
-  /** Settings -> POS controls: print every order item on its own kitchen slip (each one cut separately). */
+  /** Settings -> POS controls: a separate kitchen slip (cut separately) for each menu category. */
   kitchenPerItem?: boolean;
+  /** Logos printed on top of the invoice, side by side (filled in by printSale). */
+  logos?: string[];
+  logoRaster?: number[];
   /** PRA e-IMS block: the invoice number PRA gave this sale (null = not received yet) and a QR code to verify it.
    *  environment "sandbox" marks the receipt as a test. Only set when PRA invoicing is on. */
   pra?: { invoiceNo: string | null; environment?: string | null } | null;
 };
 
 import { praQrSvg, praQrUrl } from "@/lib/pra/qr";
+import { PRA_LOGO } from "@/lib/pra/logo";
 
 /** Printed as the last line of every invoice. */
 export const DEVELOPER_CREDIT = "Developed by Osama Malik 03082877001";
@@ -330,17 +334,26 @@ function wrap(s: string, width: number): string[] {
 
 /** `label` replaces the "#order no" line (a held ticket has no order number yet: "Table 5", "Takeaway"). */
 export function buildKitchenSlip(s: SaleSnapshot, orderNo: string | number, label?: string): number[] {
-  if (!s.kitchenPerItem || s.items.length < 2) return kitchenTicket(s, orderNo, label);
-  // one complete slip (with its own cut) per item, sent to the printer as a single job
-  return s.items.flatMap((item, i) => kitchenTicket({ ...s, items: [item] }, orderNo, label, `Item ${i + 1} of ${s.items.length}`));
+  if (!s.kitchenPerItem) return kitchenTicket(s, orderNo, label);
+  // one complete slip (with its own cut) per category, sent to the printer as a single job
+  return byCategory(s.items).flatMap(([category, items]) => kitchenTicket({ ...s, items }, orderNo, label, category));
 }
 
-function kitchenTicket(s: SaleSnapshot, orderNo: string | number, label?: string, part?: string): number[] {
+function byCategory(items: SaleSnapshot["items"]): [string, SaleSnapshot["items"]][] {
+  const groups = new Map<string, SaleSnapshot["items"]>();
+  for (const it of items) {
+    const key = it.category || "Other";
+    groups.set(key, [...(groups.get(key) ?? []), it]);
+  }
+  return [...groups];
+}
+
+function kitchenTicket(s: SaleSnapshot, orderNo: string | number, label?: string, category?: string): number[] {
   const b = new Buf(colsFor(s.paper), dotsFor(s.paper));
   b.align("center").bold(true).size(true).line("KITCHEN").size(false).bold(false);
   b.bold(true).size(true).line(label || `#${orderNo}`).size(false).bold(false);
   b.line(s.orderTypeLabel).line(new Date().toLocaleString());
-  if (part) b.line(part);
+  if (category) b.bold(true).size(true).line(category).size(false).bold(false);
   b.align("left").rule();
   for (const it of s.items) {
     b.bold(true).size(true);
@@ -368,6 +381,10 @@ export function buildInvoice(s: SaleSnapshot, orderNo: string | number): number[
 
   // ---- header ----
   b.align("center");
+  if (s.logoRaster) {
+    for (const byte of s.logoRaster) b.bytes.push(byte);
+    b.line();
+  }
   if (t === "modern") {
     b.reverse(true).bold(true);
     for (const l of wrap(s.restaurantName, b.cols)) b.line(l.padStart(Math.floor((b.cols + l.length) / 2)).padEnd(b.cols));
@@ -458,10 +475,11 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
   if (action === "kitchen") {
     const slip = (list: SaleSnapshot["items"], part = "") => {
       const items = list.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
-      return `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div>${part ? `<div class="c sm">${part}</div>` : ""}<hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`;
+      return `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div>${part ? `<div class="big">${part}</div>` : ""}<hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`;
     };
-    const body = s.kitchenPerItem && s.items.length > 1
-      ? s.items.map((item, i) => `<div style="${i < s.items.length - 1 ? "break-after:page;page-break-after:always" : ""}">${slip([item], `Item ${i + 1} of ${s.items.length}`)}</div>`).join("")
+    const groups = byCategory(s.items);
+    const body = s.kitchenPerItem
+      ? groups.map(([category, items], i) => `<div style="${i < groups.length - 1 ? "break-after:page;page-break-after:always" : ""}">${slip(items, esc2(category))}</div>`).join("")
       : slip(s.items);
     return receiptPage(s.paper, "Kitchen slip", body);
   }
@@ -470,7 +488,8 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
     .map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n">${name(i.name)}</span><span class="p">${esc2(rs(i.price * i.qty))}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`)
     .join("");
   const head = [s.restaurantName ? `<div class="title">${esc2(s.restaurantName)}</div>` : "", s.address ? `<div class="c">${esc2(s.address)}</div>` : "", s.phone ? `<div class="c">${esc2(s.phone)}</div>` : "", s.header ? `<div class="c">${esc2(s.header)}</div>` : ""].join("");
-  const body = `${head}<hr/><div class="c b">INVOICE #${esc2(String(orderNo))}</div><div class="c sm">${esc2(when)}</div>
+  const logos = s.logos?.length ? `<div style="display:flex;justify-content:center;align-items:center;gap:8px;margin-bottom:4px">${s.logos.map((src) => `<img src="${src}" alt="" style="max-height:56px;max-width:48%"/>`).join("")}</div>` : "";
+  const body = `${logos}${head}<hr/><div class="c b">INVOICE #${esc2(String(orderNo))}</div><div class="c sm">${esc2(when)}</div>
     ${row("Type", s.orderTypeLabel)}${s.cashier ? row("Cashier", s.cashier) : ""}${s.customerName ? row("Customer", s.customerName) : ""}${s.customerPhone ? row("Phone", s.customerPhone) : ""}
     ${s.deliveryArea ? row("Area", s.deliveryArea) : ""}${s.deliveryAddress ? `<div class="t">Address: ${esc2(s.deliveryAddress)}</div>` : ""}<hr/>${items}${s.orderNote ? `<div class="t">Note: ${esc2(s.orderNote)}</div>` : ""}<hr/>
     ${row("Subtotal", rs(s.subtotal))}${s.discount ? row("Discount", `- ${rs(s.discount)}`) : ""}${s.delivery ? row("Delivery", rs(s.delivery)) : ""}${s.serviceCharge ? row(s.serviceLabel || "Service charge", rs(s.serviceCharge)) : ""}${s.tax ? row(s.taxLabel || "Tax", rs(s.tax)) : ""}${s.fee ? row("FBR fee", rs(s.fee)) : ""}
@@ -479,13 +498,83 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
   return receiptPage(s.paper, `Invoice ${orderNo}`, body);
 }
 
-export async function printSale(action: Exclude<SaveAction, "save">, s: SaleSnapshot, orderNo: string | number, label?: string) {
+/** Logos drawn side by side as one ESC/POS raster image (GS v 0). */
+async function logoRaster(sources: string[], widthDots: number): Promise<number[] | undefined> {
+  const images = await Promise.all(sources.map((src) => new Promise<HTMLImageElement | null>((done) => {
+    const img = new Image();
+    img.onload = () => done(img);
+    img.onerror = () => done(null);
+    img.src = src;
+  })));
+  const ok = images.filter((i): i is HTMLImageElement => !!i && i.width > 0);
+  if (!ok.length) return undefined;
+  const gap = 24;
+  const slot = Math.floor((widthDots - gap * (ok.length - 1)) / ok.length);
+  const sizes = ok.map((i) => {
+    const k = Math.min(slot / i.width, 120 / i.height);
+    return { w: Math.round(i.width * k), h: Math.round(i.height * k) };
+  });
+  const height = Math.max(...sizes.map((z) => z.h));
+  const canvas = document.createElement("canvas");
+  canvas.width = widthDots;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return undefined;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, widthDots, height);
+  let x = Math.floor((widthDots - sizes.reduce((n, z) => n + z.w, 0) - gap * (ok.length - 1)) / 2);
+  ok.forEach((img, i) => {
+    ctx.drawImage(img, x, Math.floor((height - sizes[i].h) / 2), sizes[i].w, sizes[i].h);
+    x += sizes[i].w + gap;
+  });
+  const data = ctx.getImageData(0, 0, widthDots, height).data;
+  const bytesPerRow = Math.ceil(widthDots / 8);
+  const out = [GS, 0x76, 0x30, 0, bytesPerRow & 255, bytesPerRow >> 8, height & 255, height >> 8];
+  for (let y = 0; y < height; y++)
+    for (let bx = 0; bx < bytesPerRow; bx++) {
+      let byte = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        const px = bx * 8 + bit;
+        const i = (y * widthDots + px) * 4;
+        if (px < widthDots && data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114 < 160) byte |= 0x80 >> bit;
+      }
+      out.push(byte);
+    }
+  return out;
+}
+
+/** Adds what only printing needs: the logos on an invoice, each item's category on a split kitchen slip.
+ *  A slip or invoice still prints if this information can't be loaded. */
+async function decorate(action: Exclude<SaveAction, "save">, s: SaleSnapshot): Promise<SaleSnapshot> {
+  try {
+    const { getSettings, getProducts } = await import("@/lib/posData");
+    if (action === "kitchen") {
+      if (!s.kitchenPerItem) return s;
+      const categories = new Map<string, string>();
+      for (const p of await getProducts()) {
+        const c = Array.isArray(p.menu_categories) ? p.menu_categories[0] : p.menu_categories;
+        if (!c?.name) continue;
+        categories.set(String(p.name).trim().toLowerCase(), c.name);
+        if (p.name_ur) categories.set(String(p.name_ur).trim().toLowerCase(), c.name_ur || c.name);
+      }
+      return { ...s, items: s.items.map((i) => ({ ...i, category: i.category ?? categories.get(i.name.trim().toLowerCase()) })) };
+    }
+    const own = (await getSettings()).settings?.receipt_logo as string | undefined;
+    const logos = [own?.startsWith("data:image/") ? own : "", s.pra ? PRA_LOGO : ""].filter(Boolean);
+    return logos.length ? { ...s, logos, logoRaster: hasTauri() ? await logoRaster(logos, dotsFor(s.paper)) : undefined } : s;
+  } catch {
+    return s;
+  }
+}
+
+export async function printSale(action: Exclude<SaveAction, "save">, sale: SaleSnapshot, orderNo: string | number, label?: string) {
+  const s = await decorate(action, sale);
   if (!hasTauri()) {
     // web: no receipt printer to talk to - open the browser's print dialog with the same content
     printHtmlDocument(saleHtml(action, s, orderNo, label));
     return;
   }
-  if (hasUrdu(JSON.stringify(s))) await ensureUrduFont(); // canvas needs the font loaded before it draws
+  if (hasUrdu(JSON.stringify({ ...s, logos: undefined, logoRaster: undefined }))) await ensureUrduFont(); // canvas needs the font loaded before it draws
   try {
     if (action === "kitchen") await printToRole("kitchen", buildKitchenSlip(s, orderNo, label));
     else await printToRole("receipt", buildInvoice(s, orderNo));

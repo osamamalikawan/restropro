@@ -1,7 +1,12 @@
-import { redirect } from "next/navigation";
+'use client';
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
-/** Payment Methods is one panel, folded into the Settings page rather than its own route
- *  (see settings-client.tsx) — this redirect just keeps old links/bookmarks working. */
+/** Payment Methods lives inside Settings; this keeps old links working. */
 export default function PaymentMethodsRedirect() {
-  redirect("/settings#payment-methods");
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/settings#payment-methods");
+  }, [router]);
+  return null;
 }

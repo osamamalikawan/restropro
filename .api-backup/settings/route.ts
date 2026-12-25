@@ -61,6 +61,7 @@ const SETTINGS_FIELD_MAP: Record<string, string> = {
   receiptHeader: "receipt_header",
   receiptFooter: "receipt_footer",
   receiptTemplate: "receipt_template",
+  receiptLogo: "receipt_logo",
   showDiscount: "show_discount",
   posPriceEditable: "pos_price_editable",
   posQtyEditable: "pos_qty_editable",
@@ -105,6 +106,10 @@ export async function POST(req: Request) {
     if (!Number.isFinite(m) || m < 2 || m > 60) return NextResponse.json({ error: "Sign-out time must be between 2 and 60 minutes" }, { status: 400 });
     settingsPatch.idle_logout_minutes = m;
   }
+  if (settingsPatch.receipt_logo !== undefined && settingsPatch.receipt_logo !== null) {
+    const logo = String(settingsPatch.receipt_logo);
+    if (!logo.startsWith("data:image/png;base64,") || logo.length > 200_000) return NextResponse.json({ error: "That logo is too large or not an image" }, { status: 400 });
+  }
   if (settingsPatch.pra_enabled !== undefined) settingsPatch.pra_enabled = settingsPatch.pra_enabled === true;
   if (settingsPatch.pra_environment !== undefined && !["sandbox", "production"].includes(String(settingsPatch.pra_environment))) {
     return NextResponse.json({ error: "PRA environment must be sandbox or production" }, { status: 400 });
@@ -134,6 +139,9 @@ export async function POST(req: Request) {
       const retry = await admin.from("restaurant_settings").upsert({ restaurant_id: session.restaurantId, ...rest, updated_at: new Date().toISOString() });
       if (retry.error) return NextResponse.json({ error: retry.error.message }, { status: 500 });
       return NextResponse.json({ success: true, warning: "Shift timings saved, but the time zone needs migration 0025_riders_attendance.sql" });
+    }
+    if (error && /receipt_logo/.test(error.message)) {
+      return NextResponse.json({ error: "Run migration 0034_receipt_logo.sql in Supabase first" }, { status: 500 });
     }
     if (error && /kitchen_slip_per_item/.test(error.message)) {
       return NextResponse.json({ error: "Run migration 0032_kitchen_slip_per_item.sql in Supabase first" }, { status: 500 });
