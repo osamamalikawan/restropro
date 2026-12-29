@@ -9,4 +9,5 @@ npm run dev -- --port 3001
 winget install GitHub.cli
 gh auth login
 
-powershell -ExecutionPolicy Bypass -File C:\dev\Restropro\restropro-web\scripts\publish-web.ps1 -Notes "PRA from desktop only" -Push
+Only Use This for update
+powershell -ExecutionPolicy Bypass -File C:\dev\Restropro\restropro-web\scripts\publish-web.ps1 -Notes "Update" -Push
