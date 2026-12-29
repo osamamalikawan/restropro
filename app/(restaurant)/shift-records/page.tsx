@@ -1,6 +1,6 @@
-'use client';
-import { RedirectTo } from "@/components/redirect-to";
+import { redirect } from "next/navigation";
 
+/** Moved: this is now a tab of another page. Old links and bookmarks land there. */
 export default function ShiftRecordsPage() {
-  return <RedirectTo href="/permissions?tab=shifts" />;
+  redirect("/permissions?tab=shifts");
 }

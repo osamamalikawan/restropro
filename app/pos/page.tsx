@@ -1,20 +1,33 @@
-'use client';
-import { DesktopShell } from '@/components/desktop-shell';
-import { useDesktopCtx } from '@/lib/desktop/context';
-import { PosClient } from './pos-client';
+import { redirect } from "next/navigation";
+import { resolveStaffContext } from "@/lib/auth/require-staff";
+import { fmtTime } from "@/lib/format";
+import { DashboardShell } from "@/app/(restaurant)/shell";
+import { PosClient } from "./pos-client";
 
-// Same composition as the web page.tsx — sidebar + top bar around the POS (`withShell`) — with the
-// session read from the device instead of a cookie. Replaces page.tsx in the desktop build.
-function DesktopPos() {
-  const ctx = useDesktopCtx();
-  if (!ctx) return null;
-  return <PosClient withShell restaurantId={ctx.restaurantId} restaurantName={ctx.restaurantName} cashierName={ctx.employeeName} canCancel={ctx.isAdminOrManager} />;
-}
+// The POS now sits inside the same sidebar + topbar shell as every other page. The offline
+// desktop build swaps this file for page.desktop.tsx (no server session there), which renders
+// PosClient standalone — so PosClient works both ways via its `withShell` prop.
+export default async function PosPage() {
+  const ctx = await resolveStaffContext();
+  if (!ctx) redirect("/login");
 
-export default function PosPage() {
   return (
-    <DesktopShell>
-      <DesktopPos />
-    </DesktopShell>
+    <DashboardShell
+      role={ctx.employee.role}
+      restaurantName={ctx.restaurant.name}
+      employeeName={ctx.employee.name}
+      employeeId={ctx.employee.id}
+      subStatus={ctx.subStatus}
+      modulePerms={ctx.modulePerms}
+      shiftLabel={ctx.shift ? `${fmtTime(ctx.shift.start)} – ${fmtTime(ctx.shift.end)}` : null}
+    >
+      <PosClient
+        withShell
+        restaurantId={ctx.restaurant.id}
+        restaurantName={ctx.restaurant.name}
+        cashierName={ctx.employee.name}
+        canCancel={ctx.employee.role === "admin" || ctx.employee.role === "manager"}
+      />
+    </DashboardShell>
   );
 }

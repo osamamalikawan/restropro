@@ -38,6 +38,11 @@ Compress-Archive -Path out\* -DestinationPath $zip -Force
   sha256            = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 } | ConvertTo-Json | Set-Content $manifest -Encoding ascii
 
+# never commit a half-restored desktop build
+if ((Test-Path .api-backup) -or -not (Test-Path app\api\device) -or (Select-String -Path next.config.js -Pattern "output:\s*'export'" -Quiet)) {
+  throw "Web files were not restored after the desktop build. Fix that before publishing."
+}
+
 if ($Push) {
   git add -A; Check "git add"
   git diff --cached --quiet

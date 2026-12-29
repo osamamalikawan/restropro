@@ -17,3 +17,8 @@ restro-pro-next-ui.zip*
 superbase/
 
 .archify/
+# desktop build leftovers
+.api-backup/
+.signup-backup/
+*.webbak
+.next.config.web.backup.js

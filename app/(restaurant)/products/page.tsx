@@ -1,11 +1,14 @@
-'use client';
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { verifyStaffSessionToken, STAFF_SESSION_COOKIE } from "@/lib/auth/staff-session";
+import { hasModuleAccess } from "@/lib/permissions";
 import { ProductsClient } from "./products-client";
-import { DesktopGuard } from "@/components/desktop-guard";
 
-export default function ProductsPage() {
-  return (
-    <DesktopGuard module="products">{(c) => (
-      <ProductsClient canEdit={c.isAdminOrManager} canRemove={c.role === "admin"} />
-    )}</DesktopGuard>
-  );
+export default async function ProductsPage() {
+  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
+  const session = await verifyStaffSessionToken(token);
+  if (!session) redirect("/login");
+  if (!(await hasModuleAccess(session.restaurantId, session.role, "products"))) redirect("/dashboard");
+
+  return <ProductsClient canEdit={session.role === "admin" || session.role === "manager"} canRemove={session.role === "admin"} />;
 }

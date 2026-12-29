@@ -1,9 +1,10 @@
-'use client';
+import { redirect } from "next/navigation";
+import { resolveStaffContext } from "@/lib/auth/require-staff";
 import { DashboardHomeClient } from "./dashboard-home-client";
-import { DesktopGuard } from "@/components/desktop-guard";
 
-export default function RestaurantDashboard() {
-  return (
-    <DesktopGuard>{(c) => <DashboardHomeClient employeeName={c.employeeName} role={c.role} />}</DesktopGuard>
-  );
+export default async function RestaurantDashboard() {
+  const ctx = await resolveStaffContext();
+  if (!ctx) redirect("/login");
+
+  return <DashboardHomeClient employeeName={ctx.employee.name} role={ctx.employee.role} />;
 }
