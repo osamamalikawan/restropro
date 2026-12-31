@@ -1,3 +1,4 @@
+import { readSettingsRow } from "@/lib/settings-row";
 import { applyDevicePra } from "./device";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { buildPraInvoice, validateInput, type PraInvoice } from "./payload";
@@ -26,7 +27,7 @@ export type Settings = {
 export const praEnv = (v: unknown): PraEnvironment => (v === "production" ? "production" : "sandbox");
 
 export async function praSettings(admin: SupabaseClient, restaurantId: string, deviceId: string): Promise<Settings> {
-  const { data } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle();
+  const { data } = await readSettingsRow(admin as never, restaurantId);
   return applyDevicePra(admin, (data ?? {}) as Settings, deviceId);
 }
 

@@ -1,3 +1,4 @@
+import { readSettingsRow } from "@/lib/settings-row";
 import { applyDevicePra } from "@/lib/pra/device";
 import { NextResponse } from "next/server";
 import { requireDevice } from "@/lib/auth/require-device";
@@ -60,7 +61,7 @@ export async function POST(req: Request) {
 
   const admin = createAdminClient();
   const [{ data: base }, { data: dev }] = await Promise.all([
-    admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle(),
+    readSettingsRow(admin, restaurantId),
     admin.from("devices").select("device_no").eq("id", deviceId).maybeSingle(),
   ]);
   const st = await applyDevicePra(admin, base, deviceId);

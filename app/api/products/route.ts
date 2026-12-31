@@ -2,15 +2,24 @@ import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { listProducts } from "@/lib/products-query";
+import { tryRpc } from "@/lib/supabase/rpc";
+import { etagMatches } from "@/lib/http-etag";
 
-export async function GET() {
+export async function GET(req: Request) {
   const session = await requireStaffSession();
   if (!session) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
 
   const admin = createAdminClient();
+  // Version first, then the rows: a change in between only means one extra download next time.
+  const v = await tryRpc<string>(admin, "rp_products_version", { p_restaurant_id: session.restaurantId });
+  const headers: Record<string, string> = { "cache-control": "private, no-store" };
+  if (v.ok && v.data) {
+    headers.etag = `"products-${session.restaurantId}-${v.data}"`;
+    if (etagMatches(req.headers.get("if-none-match"), headers.etag)) return new NextResponse(null, { status: 304, headers });
+  }
   const { data, error } = await listProducts(admin, session.restaurantId);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ products: data });
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 }); // no ETag on a failure
+  return NextResponse.json({ products: data }, { headers });
 }
 
 export async function POST(req: Request) {

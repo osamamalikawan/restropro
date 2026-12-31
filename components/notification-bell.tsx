@@ -46,7 +46,7 @@ export default function NotificationBell() {
 
   const loadCount = useCallback(async () => {
     try {
-      const res = await fetch('/api/notifications', { cache: 'no-store' })
+      const res = await fetch('/api/notifications?countOnly=1', { cache: 'no-store' })
       if (!res.ok) return
       const json = await res.json()
       setUnread(json.unreadCount ?? 0)
@@ -75,7 +75,7 @@ export default function NotificationBell() {
   // Background unread-count polling, independent of the popup being open.
   useEffect(() => {
     loadCount()
-    const interval = setInterval(loadCount, 60_000)
+    const interval = setInterval(() => !document.hidden && loadCount(), 60_000)
     window.addEventListener('focus', loadCount)
     return () => {
       clearInterval(interval)

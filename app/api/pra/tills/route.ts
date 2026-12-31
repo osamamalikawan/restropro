@@ -1,3 +1,4 @@
+import { readSettingsRow } from "@/lib/settings-row";
 import { applyDevicePra } from "@/lib/pra/device";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -13,7 +14,7 @@ export async function GET(req: Request) {
   const admin = createAdminClient();
   const rid = g.session.restaurantId;
 
-  const { data: base } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", rid).maybeSingle();
+  const { data: base } = await readSettingsRow(admin, rid);
   const cfg = await applyDevicePra(admin, (base ?? {}) as Record<string, unknown>, g.deviceId);
   const own = { enabled: cfg.pra_enabled === true, environment: String(cfg.pra_environment ?? "sandbox"), pctCode: String(cfg.pra_pct_code ?? "98012000") };
 

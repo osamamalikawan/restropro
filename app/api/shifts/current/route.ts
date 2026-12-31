@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { readSettingsRow } from "@/lib/settings-row";
 import { currentOrPreviousShift, DEFAULT_SHIFT_END, DEFAULT_SHIFT_START } from "@/lib/shift-times";
 
 /** The time window of "the current shift" for the Accounts filter, from the timings set under
@@ -16,11 +17,7 @@ export async function GET(req: Request) {
   const tzRaw = Number(new URL(req.url).searchParams.get("tz"));
   const tz = Number.isFinite(tzRaw) ? Math.max(-840, Math.min(840, Math.round(tzRaw))) : 0;
 
-  const { data: st } = await createAdminClient()
-    .from("restaurant_settings")
-    .select("*")
-    .eq("restaurant_id", session.restaurantId)
-    .maybeSingle();
+  const { data: st } = await readSettingsRow(createAdminClient(), session.restaurantId);
   const start = String(st?.shift_start ?? DEFAULT_SHIFT_START).slice(0, 5);
   const end = String(st?.shift_end ?? DEFAULT_SHIFT_END).slice(0, 5);
 

@@ -34,10 +34,16 @@ export function NewOrderAlert() {
     }
     setCanAsk(typeof Notification !== "undefined" && Notification.permission === "default");
 
+    let busy = false; // a slow answer must not be overtaken by the next tick (the same order would be announced twice)
+
     async function poll() {
-      if (stopped) return;
+      if (stopped || busy) return;
+      busy = true;
       try {
-        const res = await fetch(`/api/sales/new${since ? `?since=${encodeURIComponent(since)}` : ""}`, { cache: "no-store" });
+        const res = await fetch(`/api/sales/new${since ? `?since=${encodeURIComponent(since)}` : ""}`, {
+          cache: "no-store",
+          signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15_000) : undefined, // a hung request must not stop the alerts
+        });
         if (res.status === 403) {
           stopped = true; // this role can't see orders: nothing to announce
           return;
@@ -68,6 +74,8 @@ export function NewOrderAlert() {
         }
       } catch {
         /* offline: try again next time */
+      } finally {
+        busy = false;
       }
     }
 

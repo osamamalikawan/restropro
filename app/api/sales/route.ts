@@ -6,6 +6,10 @@ import { extraTaxOnCharges } from "@/lib/sales/bill";
 import { praTaxPct } from "@/lib/pra/payment";
 import { isCashMethod } from "@/lib/payment-class";
 import { fiscalizeSale } from "@/lib/pra/fiscalize";
+import { kitchenOpenFilter, readSalesFeed, toKitchenRows } from "@/lib/sales/feed";
+import { etagMatches } from "@/lib/http-etag";
+import { checkSaleItems } from "@/lib/sales/check-items";
+import { readSettingsRow } from "@/lib/settings-row";
 import { applyCustomerUpdate, applySaleExtras, discountTaxReduction, type CustomerUpdate } from "@/lib/sales/extras";
 
 // NOTE: the order-edit handler that used to live in this file is in app/api/sales/edit/route.ts
@@ -15,7 +19,13 @@ import { applyCustomerUpdate, applySaleExtras, discountTaxReduction, type Custom
  *  Paged so big histories load fast: ?limit (default 100, max 1000) &offset, plus optional
  *  filters ?status=unpaid|completed|cancelled, ?customerId=, ?q= (order # / customer name / phone).
  *  Returns { sales, hasMore } — one extra row is fetched to know whether another page exists,
- *  which avoids a slow exact COUNT on every request. */
+ *  which avoids a slow exact COUNT on every request.
+ *
+ *  Polled by the kitchen screens: the plain first page is versioned (ETag / 304, and only downloaded
+ *  from the database when it changed). ?view=kitchen = trimmed rows for Ticket Rail / Active Orders;
+ *  ?view=cashiers = who rang up each order, for the Employees page.
+ *  These are views of this route, not new paths, because the desktop app answers /api/sales from its
+ *  own database when it is offline. */
 export async function GET(req: Request) {
   const session = await requireStaffSession();
   if (!session) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
@@ -28,10 +38,23 @@ export async function GET(req: Request) {
   const saleId = sp.get("id"); // one order (the POS loads it here to edit it)
   const q = (sp.get("q") ?? "").replace(/[,()%*\\]/g, " ").trim();
 
+  const view = sp.get("view");
+  const plain = !status && !customerId && !saleId && !q && offset === 0;
+
   const admin = createAdminClient();
+  if (plain && view !== "cashiers" && limit <= 200) {
+    const kind = view === "kitchen" ? "kitchen" : "full";
+    const feed = await readSalesFeed(admin, session.restaurantId, limit, kind);
+    if (feed) {
+      const headers = { etag: `"${session.restaurantId}-${kind}-${limit}-${feed.version}"`, "cache-control": "private, no-store" };
+      if (etagMatches(req.headers.get("if-none-match"), headers.etag)) return new NextResponse(null, { status: 304, headers });
+      return NextResponse.json({ sales: feed.rows, hasMore: feed.hasMore }, { headers });
+    }
+  }
+
   let query = admin
     .from("sales")
-    .select("*, customers(name, phone, address), tables(number), sale_items(*), sale_payments(*)")
+    .select(view === "cashiers" ? "id, cashier_employee_id, status" : "*, customers(name, phone, address), tables(number), sale_items(*), sale_payments(*)")
     .eq("restaurant_id", session.restaurantId)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false });
@@ -59,10 +82,15 @@ export async function GET(req: Request) {
     query = query.or(parts.join(","));
   }
 
-  const { data, error } = await query.range(offset, offset + limit); // limit + 1 rows
+  // kitchen view without migration 0036: the same filter, in the query, so it runs before the limit
+  const unfiltered = query;
+  if (view === "kitchen") query = query.neq("status", "cancelled").or(kitchenOpenFilter());
+  let { data, error } = await query.range(offset, offset + limit); // limit + 1 rows
+  if (error && view === "kitchen" && /kitchen_status/.test(error.message)) ({ data, error } = await unfiltered.range(offset, offset + limit));
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  const rows = data ?? [];
-  return NextResponse.json({ sales: rows.slice(0, limit), hasMore: rows.length > limit });
+  const rows: any[] = data ?? [];
+  const page = rows.slice(0, limit);
+  return NextResponse.json({ sales: view === "kitchen" ? toKitchenRows(page) : page, hasMore: rows.length > limit });
 }
 
 /** POS checkout — the atomic create_sale() Postgres function (stock, payments, customer
@@ -108,11 +136,14 @@ export async function POST(req: Request) {
   // The tax rate is read here, not trusted from the browser. Cash vs card follows the payment
   // method that carries the most money (or the method selected, when nothing is paid yet).
   // permission check and settings read are independent: run them together (one round trip less)
-  const [allowed, { data: st }] = await Promise.all([
+  const [allowed, { data: st }, problem] = await Promise.all([
     hasModuleAccess(session.restaurantId, session.role, "pos"),
-    admin.from("restaurant_settings").select("*").eq("restaurant_id", session.restaurantId).single(),
+    readSettingsRow(admin, session.restaurantId),
+    checkSaleItems(admin, session.restaurantId, b.items), // removed items / out-of-date prices
   ]);
   if (!allowed) return NextResponse.json({ error: "Not permitted" }, { status: 403 });
+  if (problem) return NextResponse.json({ error: problem.error, code: problem.code }, { status: problem.status });
+  const items = b.items.map(({ productId, name, price, qty }) => ({ productId, name, price, qty }));
   const payments = b.payments ?? [];
   const method = [...payments].sort((a, c) => c.amount - a.amount)[0]?.method ?? b.taxMethod ?? "Cash";
   const legacy = st?.tax_rate != null ? Number(st.tax_rate) : 5;
@@ -128,7 +159,7 @@ export async function POST(req: Request) {
     p_restaurant_id: session.restaurantId,
     p_cashier_employee_id: session.employeeId,
     p_order_type: b.orderType,
-    p_items: b.items,
+    p_items: items,
     p_payments: payments,
     p_tax_rate: pct / 100,
     p_table_id: b.tableId || null,

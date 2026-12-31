@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { closeExpiredAttendance } from "@/lib/attendance";
+import { tryRpc } from "@/lib/supabase/rpc";
 
 export async function GET() {
   const session = await requireStaffSession();
@@ -21,8 +22,13 @@ export async function GET() {
 
   // Low stock: the summary counts every inventory row, including items that were removed (hidden) from the Inventory
   // page. Recount the visible ones with the same rule the Inventory page shows ("Low stock" = below the minimum).
-  const stock = await admin.from("inventory_items").select("current_stock, min_stock").eq("restaurant_id", session.restaurantId).is("deleted_at", null);
-  if (!stock.error) summary.lowStockCount = (stock.data ?? []).filter((i) => Number(i.current_stock) < Number(i.min_stock)).length;
+  // Counted in the database (migration 0036); until then the rows are fetched and counted here.
+  const low = await tryRpc<number>(admin, "rp_low_stock_count", { p_restaurant_id: session.restaurantId });
+  if (low.ok) summary.lowStockCount = low.data;
+  else {
+    const stock = await admin.from("inventory_items").select("current_stock, min_stock").eq("restaurant_id", session.restaurantId).is("deleted_at", null);
+    if (!stock.error) summary.lowStockCount = (stock.data ?? []).filter((i) => Number(i.current_stock) < Number(i.min_stock)).length;
+  }
 
   return NextResponse.json({ summary });
 }

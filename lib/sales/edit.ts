@@ -1,3 +1,4 @@
+import { readSettingsRow } from "@/lib/settings-row";
 import { applyDevicePra } from "@/lib/pra/device";
 import { computeBill } from "@/lib/sales/bill";
 import { praTaxPct } from "@/lib/pra/payment";
@@ -38,7 +39,7 @@ export async function applyPosEdit(
 
   const [{ data: sale }, { data: base }] = await Promise.all([
     admin.from("sales").select("id, status, device_id, sale_payments(method, amount)").eq("id", saleId).eq("restaurant_id", restaurantId).maybeSingle(),
-    admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).single(),
+    readSettingsRow(admin, restaurantId),
   ]);
   if (!sale) return "Order not found";
   const st = await applyDevicePra(admin, base, (sale as { device_id?: string | null }).device_id);

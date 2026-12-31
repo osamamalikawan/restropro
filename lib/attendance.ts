@@ -1,4 +1,5 @@
 import type { createAdminClient } from "@/lib/supabase/admin";
+import { readSettingsRow } from "@/lib/settings-row";
 import { DEFAULT_SHIFT_END, DEFAULT_SHIFT_START, nextShiftEnd } from "@/lib/shift-times";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -28,7 +29,7 @@ const minutesBetween = (a: string | number, b: string | number) => Math.max(0, M
 
 /** Shift timings (Permissions page) and the restaurant's UTC offset. */
 export async function getShiftConfig(admin: Admin, restaurantId: string) {
-  const { data } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle();
+  const { data } = await readSettingsRow(admin, restaurantId);
   const off = Number(data?.utc_offset_minutes);
   return {
     start: String(data?.shift_start ?? DEFAULT_SHIFT_START).slice(0, 5),

@@ -3,6 +3,7 @@ import { requireStaffSession } from "@/lib/auth/require-staff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasModuleAccess } from "@/lib/permissions";
 import { applyPosEdit } from "@/lib/sales/edit";
+import { checkSaleItems } from "@/lib/sales/check-items";
 import { fiscalizeSale, praLock } from "@/lib/pra/fiscalize";
 
 /** See edit_sale() migration — restores stock for the original line items, applies the new
@@ -41,6 +42,16 @@ export async function POST(req: Request) {
   const locked = await praLock(admin, session.restaurantId, saleId);
   if (locked) return NextResponse.json({ error: locked, code: "pra_locked" }, { status: 409 });
 
+  const { data: before, error: beforeError } = await admin
+    .from("sales")
+    .select("sale_items(product_id, unit_price, quantity)")
+    .eq("id", saleId)
+    .eq("restaurant_id", session.restaurantId)
+    .maybeSingle();
+  if (beforeError || !before) return NextResponse.json({ error: beforeError ? "Couldn't read the order. Please try again." : "Sale not found" }, { status: beforeError ? 503 : 404 });
+  const problem = await checkSaleItems(admin, session.restaurantId, items, (before.sale_items ?? []) as never);
+  if (problem) return NextResponse.json({ error: problem.error, code: problem.code }, { status: problem.status });
+
   const { data: settings } = await admin
     .from("restaurant_settings")
     .select("tax_rate")
@@ -51,7 +62,7 @@ export async function POST(req: Request) {
   const { data, error } = await admin.rpc("edit_sale", {
     p_sale_id: saleId,
     p_restaurant_id: session.restaurantId,
-    p_items: items,
+    p_items: items.map(({ productId, name, price, qty }) => ({ productId, name, price, qty })),
     p_tax_rate: taxRate,
     p_delivery_charge: deliveryCharge ?? null,
   });

@@ -18,7 +18,7 @@ const cache = new Map<string, { at: number; policy: SessionPolicy }>();
 export async function getSessionPolicy(admin: Admin, restaurantId: string): Promise<SessionPolicy> {
   const hit = cache.get(restaurantId);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.policy;
-  const { data } = await admin.from("restaurant_settings").select("*").eq("restaurant_id", restaurantId).maybeSingle();
+  const { data } = await admin.from("restaurant_settings").select("idle_logout_minutes").eq("restaurant_id", restaurantId).maybeSingle();
   const mins = Math.round(Number(data?.idle_logout_minutes));
   const policy: SessionPolicy = {
     // One-device-per-user is disabled for every restaurant (the per-restaurant setting is ignored).

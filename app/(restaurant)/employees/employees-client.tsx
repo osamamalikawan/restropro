@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { isTauri } from "@/lib/platform";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { IdCard, Pencil, ArrowLeft, UserX, RotateCcw, Search } from "lucide-react";
 import { Modal, Field, inputCls, btnPrimary, btnGhost } from "@/components/ui/modal";
@@ -82,7 +83,8 @@ export function EmployeesClient({ canManage }: { canManage: boolean }) {
     const [eRes, lRes, sRes] = await Promise.all([
       fetchJson<{ employees: Employee[] }>("/api/employees"),
       fetchJson<{ entries: LedgerEntry[] }>("/api/employee-ledger?limit=1000"),
-      fetchJson<{ sales: Sale[] }>("/api/sales?limit=1000"),
+      // only the order count per cashier is shown; the desktop app keeps complete rows (see lib/orders-poll.ts)
+      fetchJson<{ sales: Sale[] }>(isTauri() ? "/api/sales?limit=1000" : "/api/sales?view=cashiers&limit=1000"),
     ]);
     if (!eRes.ok) {
       setLoadError(eRes.error);

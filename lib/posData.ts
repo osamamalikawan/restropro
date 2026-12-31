@@ -53,6 +53,8 @@ export async function searchCustomers(q: string) {
 export type SaleResult = {
   ok: boolean;
   error?: string;
+  /** "price_changed" | "item_removed": the server refused because the menu moved on */
+  code?: string;
   orderNo?: number | string;
   total?: number;
   balance?: number;
@@ -84,6 +86,6 @@ export async function submitSale(payload: Record<string, unknown>, localTotal: n
     body: JSON.stringify(payload),
   });
   const d = await r.json();
-  if (!r.ok) return { ok: false, error: d.error || "Checkout failed" };
+  if (!r.ok) return { ok: false, error: d.error || "Checkout failed", code: d.code };
   return { ok: true, orderNo: d.orderNo, total: d.total, balance: d.balance ?? 0, praInvoiceNo: d.praInvoiceNo ?? null, praStatus: d.praStatus ?? null, praError: d.praError };
 }

@@ -3,6 +3,8 @@ import { withDevice } from "@/lib/device-settings";
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useRouter } from "next/navigation";
+import { conditionalGet } from "@/lib/conditional-get";
+import { ORDERS_POLL_MS, ordersUrl } from "@/lib/orders-poll";
 import { Bell, BellOff, Bike, CheckCheck, ChevronLeft, ChevronRight, Printer, Wallet, X } from "lucide-react";
 import { LoadingOverlay, PageLoader } from "@/components/ui/loading";
 import { printSale, type SaleSnapshot } from "@/lib/posPrint";
@@ -83,6 +85,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
 
   const { ask, tell, dialog } = useConfirm();
   const [sales, setSales] = useState<Sale[]>([]);
+  const [getOrders] = useState(() => conditionalGet(ordersUrl()));
   const [held, setHeld] = useState<Held[]>([]);
   const [tables, setTables] = useState<{ id: string; number: string }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -209,11 +212,11 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
     await load();
   }
 
-  async function load() {
+  async function load(fresh = true) {
     let list: Sale[] = [];
     try {
-      const res = await fetch("/api/sales?limit=60");
-      const data = await res.json().catch(() => ({}));
+      const res = await getOrders(fresh);
+      const data = res.data;
       list = res.ok ? (data.sales ?? []).filter((s: Sale) => s.status !== "cancelled") : [];
       if (res.ok) setSales(list);
     } catch {
@@ -262,7 +265,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
       .then((r) => r.json())
       .then((d) => setAreaNames(Object.fromEntries((d.areas ?? []).map((a: { id: string; name: string }) => [a.id, a.name]))))
       .catch(() => {});
-    const id = setInterval(load, 5000);
+    const id = setInterval(() => load(false), ORDERS_POLL_MS); // keeps running in a hidden tab: it chimes
     const onStorage = (e: StorageEvent) => e.key === heldKey && load();
     window.addEventListener("storage", onStorage);
     return () => {

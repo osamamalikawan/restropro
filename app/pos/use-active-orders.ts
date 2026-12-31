@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { conditionalGet } from "@/lib/conditional-get";
+import { ORDERS_POLL_MS, ordersUrl } from "@/lib/orders-poll";
 
 export type ActiveOrder = {
   id: string;
@@ -38,10 +40,12 @@ export function useActiveOrders(enabled: boolean) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const [get] = useState(() => conditionalGet(ordersUrl()));
+
+  const load = useCallback(async (fresh = true) => {
     try {
-      const res = await fetch("/api/sales?limit=60");
-      const data = await res.json().catch(() => ({}));
+      const res = await get(fresh);
+      const data = res.data;
       if (res.ok) {
         const cutoff = Date.now() - MAX_AGE_MS;
         const list = ((data.sales ?? []) as ActiveOrder[]).filter(
@@ -54,16 +58,22 @@ export function useActiveOrders(enabled: boolean) {
       // offline and nothing cached: keep what is on screen
     }
     setLoaded(true);
-  }, []);
+  }, [get]);
 
   useEffect(() => {
     if (!enabled) return;
     load();
-    const id = setInterval(load, 5000);
-    window.addEventListener("focus", load);
+    // this list is not an alert (NewOrderAlert does that), so a hidden tab can rest until it is looked at again
+    const id = setInterval(() => !document.hidden && load(false), ORDERS_POLL_MS);
+    const wake = () => {
+      if (!document.hidden) load();
+    };
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", wake);
     return () => {
       clearInterval(id);
-      window.removeEventListener("focus", load);
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", wake);
     };
   }, [enabled, load]);
 
@@ -93,5 +103,5 @@ export function useActiveOrders(enabled: boolean) {
   /** Drop an order from the list right away (e.g. after it was cancelled). */
   const removeLocal = useCallback((id: string) => setOrders((prev) => prev.filter((o) => o.id !== id)), []);
 
-  return { orders, loaded, error, reload: load, markDone, removeLocal };
+  return { orders, loaded, error, reload: () => load(), markDone, removeLocal };
 }

@@ -2,6 +2,7 @@
 import {
   localGetAll,
   localPutMany,
+  localReplaceAll,
   enqueueOutbox,
   readOutbox,
   clearOutboxEntry,
@@ -29,13 +30,50 @@ export async function readFast<T>(store: "employees" | "products", restaurantId:
   return localGetAll<T>(store, restaurantId);
 }
 
-export async function pullAndCache(store: "employees" | "products", restaurantId: string): Promise<void> {
+const listeners = new Map<string, Set<() => void>>();
+
+/** Called after the local copy was rewritten with new server data, so an open screen can re-read it. */
+export function onLocalChange(store: "employees" | "products", restaurantId: string, listener: () => void) {
+  const key = `${store}:${restaurantId}`;
+  const set = listeners.get(key) ?? new Set();
+  listeners.set(key, set.add(listener));
+  return () => void set.delete(listener);
+}
+
+const etags = new Map<string, string>(); // what this page already has in its local database
+const pulling = new Map<string, Promise<void>>();
+
+export function pullAndCache(store: "employees" | "products", restaurantId: string): Promise<void> {
+  const key = `${store}:${restaurantId}`;
+  let p = pulling.get(key);
+  if (!p) {
+    p = pull(store, restaurantId, key).finally(() => pulling.delete(key));
+    pulling.set(key, p);
+  }
+  return p;
+}
+
+async function pull(store: "employees" | "products", restaurantId: string, key: string): Promise<void> {
   try {
-    const res = await fetch(`/api/${store}`, { credentials: "include" });
+    const res = await fetch(`/api/${store}`, {
+      credentials: "include",
+      cache: "no-store",
+      headers: { "if-none-match": etags.get(key) ?? '"none"' },
+    });
+    if (res.status === 304) return; // unchanged: the local copy is current
     if (!res.ok) return; // offline, or session no longer valid — local cache stays as-is
     const json = await res.json();
     const rows = json[store];
-    if (Array.isArray(rows)) await localPutMany(store, rows);
+    if (!Array.isArray(rows)) return;
+    // /api/products is the whole menu, so what it no longer lists is removed here too
+    let complete = true;
+    if (store === "products") complete = await localReplaceAll(store, restaurantId, rows);
+    else await localPutMany(store, rows);
+    // remember the version only once every row is safely stored
+    const etag = res.headers.get("etag");
+    if (etag && complete) etags.set(key, etag);
+    else etags.delete(key);
+    listeners.get(key)?.forEach((l) => l());
   } catch {
     // offline — local cache (already rendered) is the fallback, nothing else to do here
   }
@@ -52,50 +90,86 @@ export async function writeOptimistic(
   flushOutbox(); // fire-and-forget; safe to call opportunistically
 }
 
-let flushing = false;
-export async function flushOutbox(): Promise<void> {
-  if (flushing) return;
-  flushing = true;
-  try {
-    const entries = await readOutbox();
-    for (const entry of entries) {
-      try {
-        const res = await fetch(`/api/${entry.store}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({ op: entry.op, row: entry.row }),
-        });
-        if (!res.ok) break; // stop on first failure (likely offline/expired session) — retry next flush
-        await clearOutboxEntry(entry.outboxId);
-      } catch {
-        break;
-      }
+let flushRun: Promise<void> | null = null;
+let flushAgain = false;
+
+/** Upload queued offline changes. There is one upload at a time, shared by every caller and (with
+ *  Web Locks) every tab of this browser; callers wait until it is finished. What fails stays queued
+ *  and is tried again by the next call. */
+export function flushOutbox(): Promise<void> {
+  flushAgain = true; // something may have been queued after a running upload read the outbox
+  return (flushRun ??= (async () => {
+    while (flushAgain) {
+      flushAgain = false;
+      const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+      if (locks) await locks.request("restropro-outbox", uploadOutbox);
+      else await uploadOutbox();
     }
-  } finally {
-    flushing = false;
+  })().finally(() => {
+    flushRun = null;
+  }));
+}
+
+async function uploadOutbox(): Promise<void> {
+  for (const entry of await readOutbox()) {
+    try {
+      const res = await fetch(`/api/${entry.store}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ op: entry.op, row: entry.row }),
+      });
+      if (!res.ok) break; // stop on first failure (likely offline/expired session), retry next flush
+      await clearOutboxEntry(entry.outboxId);
+    } catch {
+      break;
+    }
   }
 }
 
-/** Call once from a layout/page effect: retries the outbox on reconnect and polls
- *  periodically. (No Supabase Realtime subscription here — Realtime respects the same RLS
- *  as normal queries, so it has the identical "silently empty" problem for staff-only tables
- *  as a direct browser query would. A cross-terminal near-real-time update would need a
- *  small server-sent-events or broadcast-channel proxy; the 30s poll below is the simple,
- *  correct-under-RLS stand-in for now.) */
-export function startBackgroundSync(store: "employees" | "products", restaurantId: string) {
-  const interval = setInterval(() => {
-    flushOutbox();
-    pullAndCache(store, restaurantId);
-  }, 30_000);
-  const onOnline = () => {
-    flushOutbox();
-    pullAndCache(store, restaurantId);
-  };
-  window.addEventListener("online", onOnline);
+const loops = new Map<string, { users: number; stop: () => void }>();
 
+/** Retries the outbox on reconnect and refreshes the local copy every 30 s. There is one loop per
+ *  store and restaurant however many callers there are; it ends when the last one stops. A hidden
+ *  tab still sends its outbox but does not download until it is looked at again.
+ *  (No Supabase Realtime subscription here — Realtime respects the same RLS as normal queries, so it
+ *  would be silently empty for staff-only tables.) */
+export function startBackgroundSync(store: "employees" | "products", restaurantId: string) {
+  const key = `${store}:${restaurantId}`;
+  let loop = loops.get(key);
+  if (!loop) {
+    const run = async () => {
+      await flushOutbox(); // first, so the download includes our own changes
+      if (!document.hidden && navigator.onLine !== false) await pullAndCache(store, restaurantId);
+    };
+    const tick = () => void run().catch(() => {});
+    const onVisible = () => {
+      if (!document.hidden) tick();
+    };
+    const interval = setInterval(tick, 30_000);
+    window.addEventListener("online", tick);
+    document.addEventListener("visibilitychange", onVisible);
+    loop = {
+      users: 0,
+      stop: () => {
+        clearInterval(interval);
+        window.removeEventListener("online", tick);
+        document.removeEventListener("visibilitychange", onVisible);
+      },
+    };
+    loops.set(key, loop);
+  }
+  const current = loop;
+  current.users += 1;
+
+  let released = false;
   return () => {
-    clearInterval(interval);
-    window.removeEventListener("online", onOnline);
+    if (released) return;
+    released = true;
+    current.users -= 1;
+    if (current.users === 0) {
+      current.stop();
+      loops.delete(key);
+    }
   };
 }

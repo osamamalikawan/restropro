@@ -75,6 +75,35 @@ export async function localPutMany(store: StoreName, rows: any[]): Promise<void>
   });
 }
 
+/** Make the local copy of one restaurant's rows equal to the server's full list: rows the server no
+ *  longer sends (removed products) are deleted. Rows with a change still waiting in the outbox are
+ *  left exactly as they are. One transaction, so no change can slip in between reading the outbox
+ *  and writing. Returns false when some rows had to be left alone. */
+export async function localReplaceAll(store: (typeof SYNCABLE_STORES)[number], restaurantId: string, rows: any[]): Promise<boolean> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([store, "_outbox"], "readwrite");
+    const os = tx.objectStore(store);
+    let complete = true;
+    const queued = tx.objectStore("_outbox").getAll();
+    queued.onsuccess = () => {
+      const pending = new Set((queued.result as any[]).filter((e) => e.store === store).map((e) => e.row?.id));
+      complete = pending.size === 0;
+      const fresh = new Set(rows.map((r) => r.id));
+      const all = os.getAll();
+      all.onsuccess = () => {
+        for (const old of all.result as any[]) {
+          if (old.restaurant_id === restaurantId && !fresh.has(old.id) && !pending.has(old.id)) os.delete(old.id);
+        }
+        for (const row of rows) if (!pending.has(row.id)) os.put(row);
+      };
+    };
+    tx.oncomplete = () => resolve(complete);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function enqueueOutbox(entry: {
   store: (typeof SYNCABLE_STORES)[number];
   op: "insert" | "update" | "delete";

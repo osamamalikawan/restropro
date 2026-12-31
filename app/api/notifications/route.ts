@@ -23,11 +23,22 @@ type Row = {
  * GET /api/notifications
  * Everyone in the tenant can read. Returns newest-first plus an unread count.
  */
-export async function GET() {
+export async function GET(req: Request) {
   const session = await requireStaffSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const admin = createAdminClient()
+
+  // The bell's badge asks only for the number: a HEAD count, no notification text is transferred.
+  if (new URL(req.url).searchParams.get('countOnly') === '1') {
+    const { count, error: countError } = await admin
+      .from('notification_recipients')
+      .select('id, notifications!inner(id)', { count: 'exact', head: true })
+      .eq('restaurant_id', session.restaurantId)
+      .is('read_at', null)
+    if (countError) return NextResponse.json({ error: countError.message }, { status: 500 })
+    return NextResponse.json({ unreadCount: count ?? 0 })
+  }
 
   const { data, error } = await admin
     .from('notification_recipients')

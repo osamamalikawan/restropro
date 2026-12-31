@@ -6,7 +6,8 @@ import Link from "next/link";
 import { ArrowLeft, ChevronDown, Copy, Minus, PanelLeft, PanelTop, Pause, Plus, Search, ShoppingBag, Trash2, X } from "lucide-react";
 import { LoadingOverlay, PageLoader, Spinner } from "@/components/ui/loading";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { readFast, pullAndCache, startBackgroundSync } from "@/lib/sync";
+import { readFast, pullAndCache, startBackgroundSync, onLocalChange } from "@/lib/sync";
+import { reconcileCart } from "@/lib/pos/reconcile";
 import { printSale, type SaleSnapshot, type SaveAction } from "@/lib/posPrint";
 import { invoke } from "@tauri-apps/api/core";
 import { ClockOutDialog } from "@/components/clock-out-dialog";
@@ -51,7 +52,8 @@ type Product = {
   menu_categories?: CategoryRef | CategoryRef[] | null;
 };
 type CategoryRef = { name: string; name_ur?: string | null; sort_order?: number; color?: string | null }; // name_ur: Urdu category name (migration 0022)
-type CartLine = { id: string; productId: string; name: string; price: number; qty: number; note?: string };
+// listPrice = the menu price this line was showing; a different `price` was typed by the cashier
+type CartLine = { id: string; productId: string; name: string; price: number; qty: number; note?: string; listPrice?: number; agreed?: boolean };
 type Table = { id: string; number: string; seats: number };
 type Area = { id: string; name: string; delivery_fee: number };
 type OrderType = "dine_in" | "takeaway" | "delivery";
@@ -259,6 +261,8 @@ export function PosClient({
 
   // UI-only state (no effect on checkout payload)
   const [category, setCategory] = useState("All");
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [menuChanges, setMenuChanges] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [sheetOpen, setSheetOpen] = useState(false); // mobile order sheet
@@ -290,6 +294,10 @@ export function PosClient({
       const timer = setInterval(() => loadLocal().catch(() => {}), 20_000);
       stop = () => clearInterval(timer);
     } else {
+      // the menu on screen follows the local copy whenever a sync changes it
+      const off = onLocalChange("products", restaurantId, () => {
+        readFast<Product>("products", restaurantId).then((p) => !cancelled && setProducts(p)).catch(() => {});
+      });
       (async () => {
         const local = await readFast<Product>("products", restaurantId);
         if (!cancelled) setProducts(local);
@@ -297,7 +305,11 @@ export function PosClient({
         const refreshed = await readFast<Product>("products", restaurantId);
         if (!cancelled) setProducts(refreshed);
       })();
-      stop = startBackgroundSync("products", restaurantId);
+      const stopSync = startBackgroundSync("products", restaurantId);
+      stop = () => {
+        off();
+        stopSync();
+      };
       getTables().then((t) => !cancelled && setTables(t)).catch(() => {});
       getAreas().then((a) => !cancelled && setAreas(a.filter((x: any) => x.is_active !== false))).catch(() => {});
     }
@@ -309,6 +321,7 @@ export function PosClient({
         if (cancelled) return;
         const st = withDevice(d.settings ?? {});
         const legacy = st.tax_rate != null ? Number(st.tax_rate) : 5; // older tenants only have a single tax_rate
+        setSettingsLoaded(true);
         setSettings({
           cashTaxRate: st.cash_tax_rate != null ? Number(st.cash_tax_rate) : legacy,
           cardTaxRate: st.card_tax_rate != null ? Number(st.card_tax_rate) : legacy,
@@ -396,7 +409,7 @@ export function PosClient({
       // with editable names, a line whose numbers were changed is left alone and a new line is started
       const existing = prev.find((l) => l.productId === p.id && (!settings.nameEditable || l.name === name));
       if (existing) return prev.map((l) => (l.id === existing.id ? { ...l, qty: round2(l.qty + 1) } : l));
-      return [...prev, { id: newLineId(), productId: p.id, name, price: p.price, qty: 1 }];
+      return [...prev, { id: newLineId(), productId: p.id, name, price: p.price, listPrice: p.price, qty: 1 }];
     });
   }
   function changeQty(lineId: string, delta: number) {
@@ -640,6 +653,7 @@ export function PosClient({
           name: i.name,
           price: Number(i.unit_price),
           qty: Number(i.quantity),
+          agreed: true,
           note: noteForItem(notes, i, all) || undefined,
         }))
       );
@@ -727,7 +741,7 @@ export function PosClient({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           saleId: editSale.id,
-          items: cart.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty })),
+          items: cart.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty, listPrice: l.listPrice })),
           deliveryCharge: delivery,
           pos: {
             orderType,
@@ -743,6 +757,7 @@ export function PosClient({
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(d.error || "Couldn't save the changes.");
+        if (d.code === "price_changed" || d.code === "item_removed") pullAndCache("products", restaurantId);
         setSubmitting(false);
         return;
       }
@@ -817,7 +832,7 @@ export function PosClient({
       {
         clientSaleId: saleIdRef.current,
         orderType,
-        items: cart.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty })),
+        items: cart.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty, ...(isTauri() ? {} : { listPrice: l.listPrice }) })),
         payments,
         tableId: tableId || null,
         areaId: areaId || null,
@@ -841,6 +856,8 @@ export function PosClient({
       setSubmitting(false);
       setPendingAction(null);
       setError(result.error || "Checkout failed");
+      // the server's menu is newer than this screen's: fetch it now, so the order updates
+      if (result.code === "price_changed" || result.code === "item_removed") pullAndCache("products", restaurantId);
       return;
     }
     markOwnOrder(result.orderNo); // this device placed it: no new-order alert for it
@@ -926,6 +943,29 @@ export function PosClient({
     );
     return names;
   }, [available]);
+  // the chosen category can disappear with a menu change
+  useEffect(() => {
+    if (category !== "All" && products?.length && !categories.includes(category)) setCategory("All");
+  }, [categories, category, products]);
+
+  // Keep the open order in step with the menu (web only; the desktop app sells from its own database).
+  const menuCheck = useMemo(
+    () => (!isTauri() && settingsLoaded && products?.length ? reconcileCart(cart, products, { priceEditable: settings.priceEditable }) : null),
+    [cart, products, settings.priceEditable, settingsLoaded]
+  );
+  useEffect(() => {
+    if (!menuCheck || menuCheck.cart === cart) return;
+    setCart(menuCheck.cart);
+    if (menuCheck.changes.length) setMenuChanges((c) => [...new Set([...c, ...menuCheck.changes])]);
+  }, [menuCheck, cart]);
+  useEffect(() => {
+    if (cart.length === 0) setMenuChanges([]);
+  }, [cart.length]);
+  const menuNotices = [
+    ...menuChanges,
+    ...(menuCheck?.removed ?? []).map((n) => `${n} was removed from the menu: take it off this order`),
+    ...(menuCheck?.unavailable ?? []).map((n) => `${n} is now marked unavailable`),
+  ];
   const catColors = useMemo(() => {
     const m = new Map<string, string | null>();
     for (const p of available) {
@@ -2266,6 +2306,19 @@ export function PosClient({
           }}
         />
       )}
+          {menuNotices.length > 0 && (
+            <div role="alert" className="fixed left-1/2 top-3 z-[100] w-[min(92vw,460px)] -translate-x-1/2 rounded-lg border border-amber-500 bg-amber-50 p-3 text-xs text-amber-900 shadow-lg">
+              <div className="mb-1 font-semibold">The menu changed</div>
+              {menuNotices.map((n) => (
+                <div key={n}>{n}</div>
+              ))}
+              {menuChanges.length > 0 && (
+                <button type="button" className="mt-1 underline" onClick={() => setMenuChanges([])}>
+                  OK
+                </button>
+              )}
+            </div>
+          )}
           {dialog}
 </main>
   );
