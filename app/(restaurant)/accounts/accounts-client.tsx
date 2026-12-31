@@ -8,6 +8,8 @@ import { fmtMoney, fmtDateTime, todayISO } from "@/lib/format";
 import { fetchJson } from "@/lib/fetch-json";
 import { LoadMore, useDebounced } from "@/components/ui/load-more";
 import { printReport } from "@/lib/report-print";
+import { TabBar, useTabParam } from "@/components/ui/tabs";
+import { ProductSalesSummary } from "./product-sales-summary";
 
 type AccountEntry = { id: string; txn_date: string; created_at?: string; description: string; category: string; type: "income" | "expense"; amount: number };
 type Supplier = { id: string };
@@ -40,6 +42,7 @@ export function AccountsClient() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [tab, setTab] = useTabParam(["ledger", "products"] as const, "ledger");
 
   /** Fetches one page of the ledger for the current search + date range. offset 0 starts over. */
   async function loadPage(offset: number) {
@@ -223,6 +226,9 @@ export function AccountsClient() {
         <KpiCard label="Supplier payable" value={<span className="flex items-center gap-1.5 text-turmeric-500"><Hourglass className="h-4 w-4" />{fmtMoney(supplierPayable)}</span>} />
       </div>
 
+      <TabBar bare tabs={[{ id: "ledger", label: "Ledger" }, { id: "products", label: "Product Sale Summary" }]} value={tab ?? "ledger"} onChange={setTab} />
+      {tab === "products" && <ProductSalesSummary />}
+      {tab === "ledger" && (
       <Panel loading={loading}>
         <PanelHead title="Ledger" subtitle="Income & expense transactions">
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search description…" className={searchInputCls} />
@@ -282,6 +288,7 @@ export function AccountsClient() {
         </TableScroll>
         <LoadMore hasMore={hasMore} loading={loadingMore} onMore={loadMore} />
       </Panel>
+      )}
 
       <Modal
         busy={saving}

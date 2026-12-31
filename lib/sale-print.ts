@@ -1,5 +1,6 @@
 import { withDevice } from "@/lib/device-settings";
 import { printSale, type SaleSnapshot } from "@/lib/posPrint";
+import { noteForItem } from "@/lib/sales/item-name";
 
 /** The parts of a sale (as /api/sales returns them) that an invoice needs. */
 export type PrintableSale = {
@@ -80,7 +81,7 @@ export function toSnapshot(s: PrintableSale, ctx: Ctx, withHeader = true): SaleS
     orderTypeLabel: (TYPE_LABEL[s.order_type] ?? s.order_type) + (s.tables?.number ? ` - Table ${s.tables.number}` : ""),
     customerName: s.customers?.name ?? "",
     customerPhone: s.customers?.phone ?? "",
-    items: s.sale_items.map((i) => ({ name: i.name, qty: i.quantity, price: i.unit_price, note: notes.find((n) => n.productId === i.product_id)?.note })),
+    items: s.sale_items.map((i) => ({ name: i.name, qty: i.quantity, price: i.unit_price, note: noteForItem(notes, i, s.sale_items) })),
     orderNote: s.order_note ?? "",
     deliveryAddress: isDelivery ? s.customers?.address ?? "" : "",
     deliveryArea: isDelivery && s.area_id ? ctx.areaNames[s.area_id] ?? "" : "",

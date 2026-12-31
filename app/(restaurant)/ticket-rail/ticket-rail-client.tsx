@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Bell, BellOff, Bike, CheckCheck, ChevronLeft, ChevronRight, Printer, Wallet, X } from "lucide-react";
 import { LoadingOverlay, PageLoader } from "@/components/ui/loading";
 import { printSale, type SaleSnapshot } from "@/lib/posPrint";
+import { noteForItem } from "@/lib/sales/item-name";
 import { isOrderSoundOn, playOrderChime, primeOrderSound, setOrderSoundOn } from "@/lib/order-alert";
 import { Modal, btnGhost, btnPrimary } from "@/components/ui/modal";
 import { fmtMoney } from "@/lib/format";
@@ -391,7 +392,7 @@ export function TicketRailClient({ canCancel, restaurantId }: { canCancel: boole
         name: i.name,
         qty: i.quantity,
         price: i.unit_price,
-        note: notes.find((n) => n.productId === i.product_id)?.note,
+        note: noteForItem(notes, i, s.sale_items),
       })),
       orderNote: s.order_note ?? "",
       deliveryAddress: isDelivery ? s.customers?.address ?? "" : "",

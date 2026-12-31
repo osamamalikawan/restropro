@@ -5,6 +5,7 @@
 // NOTE: deliberately self-contained (same localStorage keys + Tauri commands as
 // app/(restaurant)/printer-settings/printers.ts). The offline desktop build moves the whole
 // app/(restaurant) folder away, so the POS must not import from it.
+import { withDevice } from "@/lib/device-settings";
 import { escapeHtml as esc2, printHtmlDocument, receiptPage } from "@/lib/print-html";
 type PrinterConfig =
   | { mode: "none" }
@@ -69,6 +70,8 @@ export type SaleSnapshot = {
   template?: string;
   /** Settings -> POS controls: a separate kitchen slip (cut separately) for each menu category. */
   kitchenPerItem?: boolean;
+  /** Settings -> POS controls -> kitchen slip design: "total" shows item amounts and the invoice total. */
+  kitchenTemplate?: string;
   /** Logos printed on top of the invoice, side by side (filled in by printSale). */
   logos?: string[];
   logoRaster?: number[];
@@ -334,9 +337,227 @@ function wrap(s: string, width: number): string[] {
 
 /** `label` replaces the "#order no" line (a held ticket has no order number yet: "Table 5", "Takeaway"). */
 export function buildKitchenSlip(s: SaleSnapshot, orderNo: string | number, label?: string): number[] {
-  if (!s.kitchenPerItem) return kitchenTicket(s, orderNo, label);
+  if (!s.kitchenPerItem) return oneKitchenSlip(s, orderNo, label);
   // one complete slip (with its own cut) per category, sent to the printer as a single job
-  return byCategory(s.items).flatMap(([category, items]) => kitchenTicket({ ...s, items }, orderNo, label, category));
+  return byCategory(s.items).flatMap(([category, items]) => oneKitchenSlip({ ...s, items }, orderNo, label, category));
+}
+
+/** The chosen design. The drawn one falls back to the plain ticket if the canvas is unavailable. */
+function oneKitchenSlip(s: SaleSnapshot, orderNo: string | number, label?: string, category?: string): number[] {
+  if (s.kitchenTemplate === "total") {
+    const image = renderTotalSlip(s, orderNo, dotsFor(s.paper), label, category);
+    if (image) {
+      const b = new Buf(colsFor(s.paper), dotsFor(s.paper));
+      for (const byte of image) b.bytes.push(byte);
+      return b.cut().bytes;
+    }
+  }
+  return kitchenTicket(s, orderNo, label, category);
+}
+
+// ---- "With total" kitchen slip: drawn as one bitmap, same design as Restro Pro Lite ----
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function slipDateTime(d = new Date()) {
+  const date = `${String(d.getDate()).padStart(2, "0")}-${MONTHS[d.getMonth()]}-${String(d.getFullYear()).slice(2)}`;
+  const h = d.getHours() % 12 || 12;
+  const time = `${h}:${String(d.getMinutes()).padStart(2, "0")}${d.getHours() < 12 ? "AM" : "PM"}`;
+  return { date, time };
+}
+
+/** Canvas -> ESC/POS raster, cut into strips so printers with a small buffer don't choke on a tall image. */
+function canvasToRaster(canvas: HTMLCanvasElement, widthDots: number): number[] {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true } as any) as CanvasRenderingContext2D;
+  const H = canvas.height;
+  const data = ctx.getImageData(0, 0, widthDots, H).data;
+  const bpr = Math.ceil(widthDots / 8);
+  const out: number[] = [];
+  for (let y0 = 0; y0 < H; y0 += 200) {
+    const h = Math.min(200, H - y0);
+    out.push(GS, 0x76, 0x30, 0x00, bpr & 0xff, bpr >> 8, h & 0xff, h >> 8);
+    for (let y = y0; y < y0 + h; y++) {
+      for (let bx = 0; bx < bpr; bx++) {
+        let byte = 0;
+        for (let bit = 0; bit < 8; bit++) {
+          const x = bx * 8 + bit;
+          if (x >= widthDots) continue;
+          const i = (y * widthDots + x) * 4;
+          const lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+          if (lum < 150) byte |= 0x80 >> bit;
+        }
+        out.push(byte);
+      }
+    }
+  }
+  return out;
+}
+
+function renderTotalSlip(s: SaleSnapshot, orderNo: string | number, W: number, label?: string, category?: string): number[] | null {
+  try {
+    const k = W / 576;
+    const f = (n: number) => Math.max(1, Math.round(n * k));
+    const LATIN = "Arial, Helvetica, sans-serif";
+    const URDU = urduFontFamily();
+    const fam = (t: string) => (hasUrdu(t) ? URDU : LATIN);
+    const M = f(6); // outer margin
+    const R = W - M;
+    const qtyW = f(92);
+    const amtW = f(132);
+    const nameW = W - 2 * M - qtyW - amtW;
+    const colQty = { l: R - qtyW, r: R };
+    const colName = { l: R - qtyW - nameW, r: R - qtyW };
+    const colAmt = { l: M, r: M + amtW };
+
+    const probe = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+    const setFont = (c: CanvasRenderingContext2D, px: number, bold: boolean, family: string) => (c.font = `${bold ? 700 : 400} ${px}px ${family}`);
+    /** Wraps in reading order by pixel width. */
+    const wrapPx = (t: string, px: number, bold: boolean, maxW: number) => {
+      setFont(probe, px, bold, fam(t));
+      probe.direction = hasUrdu(t) ? "rtl" : "ltr";
+      const lines: string[] = [];
+      let cur = "";
+      for (const w of t.trim().split(/\s+/)) {
+        const tt = cur ? `${cur} ${w}` : w;
+        if (cur && probe.measureText(tt).width > maxW) {
+          lines.push(cur);
+          cur = w;
+        } else cur = tt;
+      }
+      if (cur) lines.push(cur);
+      return lines.length ? lines : [""];
+    };
+
+    const items = s.items.map((it) => ({
+      qty: it.qty,
+      lines: [...wrapPx(it.name, f(30), true, nameW - f(16)), ...(it.note ? wrapPx(`>> ${it.note}`, f(30), true, nameW - f(16)) : [])],
+      amount: money(Math.round(it.price * it.qty * 100) / 100),
+    }));
+    const nameLineH = f(46);
+    const rowH = (n: number) => Math.max(f(54), n * nameLineH + f(10));
+    const customer = (s.customerName || "").trim() || "Walking Customer";
+    const extra: string[] = [];
+    if (s.customerPhone) extra.push(s.customerPhone);
+    if (s.deliveryAddress) extra.push(...wrapPx(s.deliveryAddress, f(22), false, W - 2 * M));
+    if (s.deliveryArea) extra.push(s.deliveryArea);
+    if (s.orderNote) extra.push(...wrapPx(`NOTE: ${s.orderNote}`, f(22), false, W - 2 * M));
+    const totalQty = s.items.reduce((n, it) => n + it.qty, 0);
+
+    // ---- vertical layout ----
+    let y = 0;
+    const Y: Record<string, number> = {};
+    Y.band = y; y += f(60) + f(10);
+    Y.box = y; y += f(70) + f(8);
+    Y.cust = y; y += f(34) + extra.length * f(30) + f(6);
+    Y.info = y; y += f(52) + f(10);
+    Y.head = y; y += f(56);
+    Y.rows = y; y += items.reduce((n, it) => n + rowH(it.lines.length), 0);
+    Y.foot = y; y += f(50);
+    Y.total = y; y += f(56) + (s.delivery > 0 ? f(40) : 0);
+    Y.credit = y; y += f(50);
+    const H = y + f(16);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true } as any) as CanvasRenderingContext2D;
+    if (!ctx) return null;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = "middle";
+    const text = (t: string, x: number, cy: number, px: number, o: { bold?: boolean; align?: CanvasTextAlign; color?: string } = {}) => {
+      setFont(ctx, px, o.bold ?? false, fam(t));
+      ctx.direction = hasUrdu(t) ? "rtl" : "ltr";
+      ctx.textAlign = o.align ?? "center";
+      ctx.fillStyle = o.color ?? "#000";
+      ctx.fillText(t, x, cy);
+    };
+    const invert = (x: number, top: number, w: number, h: number) => {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(x, top, w, h);
+    };
+
+    // band
+    invert(M, Y.band, W - 2 * M, f(60));
+    text(category || "Kitchen Print", W / 2, Y.band + f(31), f(38), { bold: true, color: "#fff" });
+    // boxed order type
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = Math.max(2, f(3));
+    ctx.strokeRect(M + 1, Y.box + 1, W - 2 * M - 2, f(70) - 2);
+    text(s.orderTypeLabel, W / 2, Y.box + f(36), f(40), { bold: true });
+    // customer
+    text(customer, W / 2, Y.cust + f(17), f(26), { bold: true });
+    extra.forEach((l, i) => text(l, W / 2, Y.cust + f(34) + i * f(30) + f(14), f(22)));
+    // order number (inverted), date, time
+    const { date, time } = slipDateTime();
+    const noStr = label || String(orderNo);
+    setFont(ctx, f(32), true, LATIN);
+    const noW = Math.min(W * 0.4, Math.ceil(ctx.measureText(noStr).width) + f(24));
+    invert(M, Y.info, noW, f(52));
+    text(noStr, M + noW / 2, Y.info + f(27), f(32), { bold: true, color: "#fff" });
+    text(date, M + noW + (W - M - noW - M) * 0.32, Y.info + f(27), f(28), { bold: true });
+    text(time, R, Y.info + f(27), f(26), { bold: true, align: "right" });
+
+    // table frame + headers
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = Math.max(1, f(2));
+    ctx.setLineDash([f(3), f(4)]);
+    const tableTop = Y.head;
+    const tableBottom = Y.foot;
+    for (const x of [colAmt.r, colName.l]) {
+      ctx.beginPath();
+      ctx.moveTo(x, tableTop);
+      ctx.lineTo(x, tableBottom);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(M, tableTop);
+    ctx.lineTo(R, tableTop);
+    ctx.moveTo(M, tableBottom);
+    ctx.lineTo(R, tableBottom);
+    ctx.moveTo(M, Y.rows);
+    ctx.lineTo(R, Y.rows);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const hy = tableTop + f(28);
+    text("رقم", (colAmt.l + colAmt.r) / 2, hy, f(28), { bold: true });
+    text("آئٹم نام", (colName.l + colName.r) / 2, hy, f(28), { bold: true });
+    text("تعداد", (colQty.l + colQty.r) / 2, hy, f(28), { bold: true });
+
+    // rows
+    let ry = Y.rows;
+    for (const it of items) {
+      const h = rowH(it.lines.length);
+      const cy = ry + h / 2;
+      text(String(it.qty), (colQty.l + colQty.r) / 2, cy, f(36), { bold: true });
+      const top = ry + (h - it.lines.length * nameLineH) / 2;
+      it.lines.forEach((ln, i) => text(ln, colName.r - f(8), top + i * nameLineH + nameLineH / 2, f(30), { bold: true, align: "right" }));
+      text(it.amount, (colAmt.l + colAmt.r) / 2, cy, f(28), { bold: true });
+      ry += h;
+    }
+
+    // footer: cashier, total quantity
+    const fy = Y.foot + f(26);
+    text(ascii(s.cashier).toUpperCase(), M, fy, f(24), { align: "left" });
+    text(String(totalQty), R - f(150), fy, f(32), { bold: true });
+    text("کل تعداد", R, fy, f(28), { bold: true, align: "right" });
+
+    // total amount (and delivery, when there is one)
+    let ty = Y.total + f(28);
+    if (s.delivery > 0) {
+      text(money(s.delivery), M + f(10), ty, f(28), { align: "left" });
+      text("ڈیلیوری", R, ty, f(28), { align: "right" });
+      ty += f(40);
+    }
+    invert(M, ty - f(26), W - 2 * M, f(52));
+    text(`Rs ${money(s.total || s.subtotal + s.delivery)}`, M + f(12), ty, f(34), { bold: true, align: "left", color: "#fff" });
+    text("کل رقم", R - f(10), ty, f(32), { bold: true, align: "right", color: "#fff" });
+
+    // credit line
+    text(DEVELOPER_CREDIT, W / 2, Y.credit + f(24), f(16));
+
+    return canvasToRaster(canvas, W);
+  } catch {
+    return null;
+  }
 }
 
 function byCategory(items: SaleSnapshot["items"]): [string, SaleSnapshot["items"]][] {
@@ -474,8 +695,8 @@ export function saleHtml(action: Exclude<SaveAction, "save">, s: SaleSnapshot, o
   const when = new Date().toLocaleString();
   if (action === "kitchen") {
     const slip = (list: SaleSnapshot["items"], part = "") => {
-      const items = list.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span></div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
-      return `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div>${part ? `<div class="big">${part}</div>` : ""}<hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>`;
+      const items = list.map((i) => `<div class="it"><span class="q">${i.qty}x</span><span class="n b">${name(i.name)}</span>${s.kitchenTemplate === "total" ? `<span class="p">${esc2(rs(i.price * i.qty))}</span>` : ""}</div>${i.note ? `<div class="note">${esc2(i.note)}</div>` : ""}`).join("");
+      return `<div class="big">${esc2(label || `#${orderNo}`)}</div><div class="c b">${esc2(s.orderTypeLabel)}</div><div class="c sm">${esc2(when)}</div>${part ? `<div class="big">${part}</div>` : ""}<hr/>${items}${s.orderNote ? `<hr/><div class="t b">NOTE: ${esc2(s.orderNote)}</div>` : ""}<hr/>${s.kitchenTemplate === "total" ? `<div class="r b"><span>TOTAL</span><span>${esc2(rs(s.total || s.subtotal + s.delivery))}</span></div><hr/>` : ""}`;
     };
     const groups = byCategory(s.items);
     const body = s.kitchenPerItem
@@ -568,13 +789,13 @@ async function decorate(action: Exclude<SaveAction, "save">, s: SaleSnapshot): P
 }
 
 export async function printSale(action: Exclude<SaveAction, "save">, sale: SaleSnapshot, orderNo: string | number, label?: string) {
-  const s = await decorate(action, sale);
+  const s = await decorate(action, { ...sale, kitchenTemplate: String((withDevice({}) as Record<string, unknown>).kitchen_slip_template ?? "standard") });
   if (!hasTauri()) {
     // web: no receipt printer to talk to - open the browser's print dialog with the same content
     printHtmlDocument(saleHtml(action, s, orderNo, label));
     return;
   }
-  if (hasUrdu(JSON.stringify({ ...s, logos: undefined, logoRaster: undefined }))) await ensureUrduFont(); // canvas needs the font loaded before it draws
+  if (s.kitchenTemplate === "total" || hasUrdu(JSON.stringify({ ...s, logos: undefined, logoRaster: undefined }))) await ensureUrduFont(); // canvas needs the font loaded before it draws
   try {
     if (action === "kitchen") await printToRole("kitchen", buildKitchenSlip(s, orderNo, label));
     else await printToRole("receipt", buildInvoice(s, orderNo));

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Printer } from "lucide-react";
 import { Modal, btnGhost, btnPrimary } from "@/components/ui/modal";
 import { fmtDateTime, fmtMoney } from "@/lib/format";
+import { noteForItem } from "@/lib/sales/item-name";
 import { printSavedSale, type PrintableSale } from "@/lib/sale-print";
 import { cancelledLabel } from "@/components/cancel-order-dialog";
 
@@ -105,7 +106,7 @@ export function OrderDetailsDialog({ sale, onClose }: { sale: DetailSale | null;
 
           <div className="overflow-hidden rounded-lg border border-line">
             {sale.sale_items.map((i, k) => {
-              const note = notes.find((n) => n.productId === i.product_id)?.note;
+              const note = noteForItem(notes, i, sale.sale_items);
               return (
                 <div key={k} className="flex items-start gap-3 border-b border-line px-3 py-2 text-sm last:border-0">
                   <span className="w-8 shrink-0 font-mono font-bold">{i.quantity}×</span>

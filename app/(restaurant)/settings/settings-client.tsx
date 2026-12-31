@@ -16,6 +16,7 @@ type Settings = {
   pos_show_kitchen_print: boolean;
   pos_show_print_invoice: boolean;
   kitchen_slip_per_item?: boolean;
+  kitchen_slip_template?: string;
   receipt_logo?: string | null;
   printer_name: string | null;
   paper_width: string;
@@ -30,6 +31,7 @@ type Settings = {
   show_discount?: boolean;
   pos_price_editable?: boolean;
   pos_qty_editable?: boolean;
+  pos_name_editable?: boolean;
   urdu_enabled?: boolean;
   note_presets?: string[];
 };
@@ -630,11 +632,36 @@ export function SettingsClient({
             <ToggleRow label='Show "Kitchen Print" button' on={s.pos_show_kitchen_print} onChange={(v) => set("pos_show_kitchen_print", v)} />
             <ToggleRow label='Show "Print Invoice" button' on={s.pos_show_print_invoice} onChange={(v) => set("pos_show_print_invoice", v)} />
             <ToggleRow label="Separate kitchen slip for each category" on={s.kitchen_slip_per_item === true} onChange={(v) => set("kitchen_slip_per_item", v)} />
+            <div className="mb-3.5">
+              <span className="text-sm text-ink-mid">Kitchen slip design</span>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {[
+                  { id: "standard", label: "Standard", hint: "Large items and quantities, no prices" },
+                  { id: "total", label: "With total", hint: "Item amounts and the invoice total" },
+                ].map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => set("kitchen_slip_template", o.id)}
+                    className={`rounded-xl border p-3 text-left transition-colors ${
+                      (s.kitchen_slip_template ?? "standard") === o.id ? "border-chili-500 bg-chili-500/10" : "border-line bg-raised hover:border-chili-500/60"
+                    }`}
+                  >
+                    <span className="block text-sm font-semibold">{o.label}</span>
+                    <span className="block text-xs text-ink-faint">{o.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <ToggleRow label="Allow discounts at checkout" on={s.show_discount !== false} onChange={(v) => set("show_discount", v)} />
             <ToggleRow label="Type item price in cart" on={s.pos_price_editable === true} onChange={(v) => set("pos_price_editable", v)} />
             <ToggleRow label="Type item quantity in cart" on={s.pos_qty_editable !== false} onChange={(v) => set("pos_qty_editable", v)} />
             <p className="-mt-2 mb-3.5 text-xs text-ink-faint">
               Price: type the amount of a line (e.g. Rs 500) and the quantity is calculated from it. Quantity: type the quantity; when off, the + and - buttons still work.
+            </p>
+            <ToggleRow label="Edit Item Name in POS" on={s.pos_name_editable === true} onChange={(v) => set("pos_name_editable", v)} />
+            <p className="-mt-2 mb-3.5 text-xs text-ink-faint">
+              Numbers with a space on both sides, like &quot;( 1 Egg 2 Shami )&quot;, can be changed in the cart. The change goes to the invoice and the sale only; the product stays as it is.
             </p>
             <PosLayoutPicker />
             <ToggleRow label="Show item & category names in Urdu" on={s.urdu_enabled === true} onChange={(v) => set("urdu_enabled", v)} noMargin />
@@ -821,11 +848,12 @@ function PosLayoutPicker() {
   const options: { id: PosLayout; label: string; hint: string }[] = [
     { id: "classic", label: "Classic", hint: "Menu and order panel, checkout in a popup" },
     { id: "rail", label: "Orders rail", hint: "Active orders with timers on the left, checkout inside the order panel" },
+    { id: "quick", label: "Quick sale", hint: "One screen: tap items, choose payment, Kitchen or Print. Enter prints the kitchen slip" },
   ];
   return (
     <div className="mb-3.5">
       <span className="text-sm text-ink-mid">POS layout on this device</span>
-      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
         {options.map((o) => (
           <button
             key={o.id}
